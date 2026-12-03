@@ -12,6 +12,8 @@
     "pages:dev": "npm run build && wrangler pages dev dist --port 8788"
   },
   "dependencies": {
+    "@monaco-editor/react": "^4.7.0",
+    "@supabase/supabase-js": "^2.120.0",
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
