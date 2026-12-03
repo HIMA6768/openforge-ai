@@ -1,17 +1,11 @@
 import { useState } from 'react';
-import {
-  Bot,
-  Check,
-  Copy,
-  FlaskConical,
-  History,
-  Layers,
-  RotateCcw,
-} from 'lucide-react';
+import { Bot, Check, Copy, Layers, RotateCcw } from 'lucide-react';
 import AiConsolePanel from '@/components/AiConsolePanel';
 import CodeEditorPanel from '@/components/CodeEditorPanel';
 import FileTreePanel from '@/components/FileTreePanel';
+import FlightRecorderPanel from '@/components/FlightRecorderPanel';
 import TelemetryPanel from '@/components/TelemetryPanel';
+import TestRunnerPanel from '@/components/TestRunnerPanel';
 import { useWorkspace } from '@/context/WorkspaceContext';
 import type { PanelId } from '@/types/workbench';
 
@@ -78,30 +72,21 @@ function LayoutJsonInspectorPanel() {
   );
 }
 
-function UpcomingStageSlot({
-  stageLabel,
-  title,
-  description,
-  icon,
-}: {
-  stageLabel: string;
-  title: string;
-  description: string;
-  icon: 'tests' | 'recorder' | 'digibot';
-}) {
+function DigibotUpcomingSlot() {
   return (
     <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-2.5 bg-slate-50/40 dark:bg-[#0B1120]/40">
       <div className="h-9 w-9 rounded-xl border border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#111827] flex items-center justify-center text-[#0EA5E9]">
-        {icon === 'tests' && <FlaskConical className="h-4 w-4" />}
-        {icon === 'recorder' && <History className="h-4 w-4" />}
-        {icon === 'digibot' && <Bot className="h-4 w-4" />}
+        <Bot className="h-4 w-4" />
       </div>
       <span className="px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-sky-500/10 text-sky-600 dark:text-[#0EA5E9] border border-sky-500/20">
-        Snap-In Dock • Activates in {stageLabel}
+        Snap-In Dock • Activates in Stage 6
       </span>
-      <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">{title}</h3>
+      <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+        Socratic Digibot Tutor
+      </h3>
       <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm leading-relaxed">
-        {description}
+        Reads live file diffs and test failures to guide why bugs occur without spoiling answers,
+        paired with the Zero-GPU Weakness Video Studio.
       </p>
       <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-400 pt-1">
         <Layers className="h-3.5 w-3.5" />
@@ -124,31 +109,10 @@ export function renderRegisteredPanel(panelId: PanelId) {
     case 'layout-json':
       return <LayoutJsonInspectorPanel />;
     case 'test-runner':
-      return (
-        <UpcomingStageSlot
-          stageLabel="Stage 3"
-          title="Pyodide WebAssembly Python Runner"
-          description="In-browser multi-file pytest execution inside a dedicated Web Worker with a hard 5-second infinite-loop kill switch and $0 compute."
-          icon="tests"
-        />
-      );
+      return <TestRunnerPanel />;
     case 'flight-recorder':
-      return (
-        <UpcomingStageSlot
-          stageLabel="Stage 3"
-          title="Code Flight Recorder Scrubber"
-          description="Time-travel diff replay built directly on top of the standardized v1.0 telemetry stream you see live in the Telemetry tab."
-          icon="recorder"
-        />
-      );
+      return <FlightRecorderPanel />;
     case 'digibot':
-      return (
-        <UpcomingStageSlot
-          stageLabel="Stage 6"
-          title="Socratic Digibot Tutor"
-          description="Reads live file diffs and test failures to guide why bugs occur without spoiling answers, paired with the Zero-GPU Weakness Video Studio."
-          icon="digibot"
-        />
-      );
+      return <DigibotUpcomingSlot />;
   }
 }

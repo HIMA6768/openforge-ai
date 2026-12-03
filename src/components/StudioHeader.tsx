@@ -4,6 +4,9 @@ import {
   LayoutGrid,
   Lock,
   Moon,
+  Play,
+  RefreshCw,
+  Square,
   Sun,
   Terminal,
 } from 'lucide-react';
@@ -32,19 +35,24 @@ export default function StudioHeader({
     selectedModel,
     setSelectedModel,
     byok,
+    workerStatus,
+    workerMessage,
+    isRunningCode,
+    runTests,
+    killExecution,
   } = useWorkspace();
 
   return (
-    <header className="h-13 shrink-0 border-b border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#0B1120] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
-      {/* Left: Brand & Modular Layout Switcher */}
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="shrink-0 border-b border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#0B1120] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
+      {/* Left: Brand, Modular Layout Switcher & Primary Run Control */}
+      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-wrap">
         <div className="flex items-center gap-2 shrink-0">
           <div className="h-7 w-7 rounded-lg bg-gradient-to-br from-[#0EA5E9] to-[#14B8A6] flex items-center justify-center shadow-sm shadow-sky-500/20">
             <Terminal className="h-3.5 w-3.5 text-white" />
           </div>
           <span className="font-semibold tracking-tight text-sm">OpenForge AI</span>
           <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-600 dark:text-[#0EA5E9] border border-sky-500/20">
-            Stage 2 • DPI
+            Stage 3 • DPI
           </span>
         </div>
 
@@ -71,6 +79,38 @@ export default function StudioHeader({
             ))}
           </div>
         </div>
+
+        {/* Primary In-Browser Test Runner Action */}
+        <div className="flex items-center gap-1.5">
+          {isRunningCode ? (
+            <button
+              type="button"
+              onClick={killExecution}
+              title="Terminate running Python Web Worker immediately"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-white bg-[#F43F5E] hover:brightness-110 transition shadow-sm"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              Kill Sandbox
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void runTests('all')}
+              title={`Run all Python tests (Ctrl+Enter) — ${workerMessage}`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-[#0EA5E9] to-[#14B8A6] hover:brightness-110 transition shadow-sm shadow-sky-500/20"
+            >
+              {workerStatus === 'loading' ? (
+                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5 fill-current" />
+              )}
+              <span>Run Tests</span>
+              <kbd className="hidden md:inline px-1 py-0.2 rounded bg-black/20 font-mono text-[10px]">
+                Ctrl+↵
+              </kbd>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Right: Open-Weight Model Picker, BYOK Pill, Vault Badge & Theme */}
@@ -83,7 +123,7 @@ export default function StudioHeader({
             disabled={modelsLoading || byok.enabled}
             value={selectedModel}
             onChange={(e) => setSelectedModel(e.target.value)}
-            className="bg-transparent text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none disabled:opacity-50 max-w-[190px] sm:max-w-[230px]"
+            className="bg-transparent text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none disabled:opacity-50 max-w-[180px] sm:max-w-[220px]"
           >
             {byok.enabled ? (
               <option value="byok">BYOK: {byok.model}</option>

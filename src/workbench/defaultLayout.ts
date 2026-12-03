@@ -38,14 +38,14 @@ export const PANEL_META: Record<PanelId, PanelMeta> = {
   'test-runner': {
     id: 'test-runner',
     title: 'Pyodide Tests',
-    badge: 'Stage 3',
-    stageReady: false,
+    badge: 'WASM',
+    stageReady: true,
   },
   'flight-recorder': {
     id: 'flight-recorder',
     title: 'Flight Recorder',
-    badge: 'Stage 3',
-    stageReady: false,
+    badge: 'Replay',
+    stageReady: true,
   },
   digibot: {
     id: 'digibot',
@@ -59,12 +59,12 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'standard-studio',
     name: 'Standard Studio',
-    description: 'Explorer, Monaco Editor, Telemetry dock, and AI Relay',
+    description: 'Explorer, Monaco Editor, Pyodide Tests, Flight Recorder, and AI Relay',
     root: {
       type: 'split',
       id: 'root-split',
       direction: 'horizontal',
-      sizes: [20, 48, 32],
+      sizes: [19, 51, 30],
       children: [
         {
           type: 'tabs',
@@ -76,7 +76,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
           type: 'split',
           id: 'center-split',
           direction: 'vertical',
-          sizes: [65, 35],
+          sizes: [60, 40],
           children: [
             {
               type: 'tabs',
@@ -87,8 +87,8 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
             {
               type: 'tabs',
               id: 'bottom-dock',
-              tabs: ['telemetry', 'test-runner', 'flight-recorder'],
-              activeTab: 'telemetry',
+              tabs: ['test-runner', 'flight-recorder', 'telemetry'],
+              activeTab: 'test-runner',
             },
           ],
         },
@@ -104,7 +104,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'focus-editor',
     name: 'Focus Code',
-    description: 'Wide editor canvas with compact file explorer',
+    description: 'Wide editor canvas with compact file explorer and quick test tab',
     root: {
       type: 'split',
       id: 'focus-root',
@@ -120,7 +120,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
         {
           type: 'tabs',
           id: 'focus-main',
-          tabs: ['code-editor', 'ai-console', 'layout-json'],
+          tabs: ['code-editor', 'test-runner', 'flight-recorder', 'ai-console', 'layout-json'],
           activeTab: 'code-editor',
         },
       ],
@@ -129,7 +129,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'ai-workbench',
     name: 'AI & Telemetry',
-    description: 'Side-by-side coding, open-weight relay, and live JSON schema',
+    description: 'Side-by-side coding, open-weight relay, tests, and live JSON schema',
     root: {
       type: 'split',
       id: 'ai-root',
@@ -140,7 +140,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
           type: 'split',
           id: 'ai-left-split',
           direction: 'vertical',
-          sizes: [30, 70],
+          sizes: [28, 72],
           children: [
             {
               type: 'tabs',
@@ -160,19 +160,19 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
           type: 'split',
           id: 'ai-right-split',
           direction: 'vertical',
-          sizes: [58, 42],
+          sizes: [52, 48],
           children: [
             {
               type: 'tabs',
               id: 'ai-top',
-              tabs: ['ai-console', 'digibot'],
-              activeTab: 'ai-console',
+              tabs: ['test-runner', 'ai-console', 'digibot'],
+              activeTab: 'test-runner',
             },
             {
               type: 'tabs',
               id: 'ai-bottom',
-              tabs: ['telemetry', 'layout-json'],
-              activeTab: 'telemetry',
+              tabs: ['flight-recorder', 'telemetry', 'layout-json'],
+              activeTab: 'flight-recorder',
             },
           ],
         },
@@ -202,7 +202,7 @@ export const INITIAL_VIRTUAL_FILES: Record<string, VirtualFile> = {
     language: 'python',
     dirty: false,
     updatedAt: NOW,
-    content: `"""OpenForge AI — Stage 2 Starter Workspace."""
+    content: `"""OpenForge AI — Stage 3 Multi-File Python Workspace."""
 
 from src.utils.validators import ensure_non_empty
 
@@ -245,7 +245,7 @@ def ensure_non_empty(items: list[float]) -> None:
     language: 'python',
     dirty: false,
     updatedAt: NOW,
-    content: `"""Starter test cases (Pyodide in-browser execution activates in Stage 3)."""
+    content: `"""Public train test cases executed in-browser via Pyodide WebAssembly."""
 
 from src.main import normalize_scores
 
@@ -258,16 +258,36 @@ def test_flat_scores() -> None:
     assert normalize_scores([5.0, 5.0]) == [1.0, 1.0]
 `,
   },
+  'tests/test_hidden_edge_cases.py': {
+    path: 'tests/test_hidden_edge_cases.py',
+    language: 'python',
+    dirty: false,
+    updatedAt: NOW,
+    content: `"""Hidden edge-case suite verifying cross-folder validators and negative ranges."""
+
+import pytest
+from src.main import normalize_scores
+
+
+def test_negative_and_mixed_scores() -> None:
+    assert normalize_scores([-10.0, 0.0, 10.0]) == [0.0, 0.5, 1.0]
+
+
+def test_empty_input_raises() -> None:
+    with pytest.raises(ValueError, match="at least one score"):
+        normalize_scores([])
+`,
+  },
   'README.md': {
     path: 'README.md',
     language: 'markdown',
     dirty: false,
     updatedAt: NOW,
-    content: `# OpenForge AI — Stage 2 Modular Studio
+    content: `# OpenForge AI — Stage 3 In-Browser Python Studio
 
-- **Declarative Layout Shell:** Every split pane and tab group renders from JSON.
-- **Virtual Multi-Folder Filesystem:** Create, rename, and organize nested Python files.
-- **Standardized Telemetry (v1.0):** Every file action, edit diff, and AI relay call emits structured JSON ready for the Stage 3 Flight Recorder.
+- **Pyodide WebAssembly Sandbox ($0 Compute):** Runs multi-folder Python files and automated Train/Hidden tests inside an isolated Web Worker.
+- **5-Second Kill Switch:** Terminates infinite loops cleanly via \`worker.terminate()\` and respawns a fresh worker automatically.
+- **Code Flight Recorder:** Scrub through every edit and test run, inspect inline diffs, and restore any prior snapshot in one click.
 `,
   },
 };

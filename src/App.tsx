@@ -31,6 +31,8 @@ function StudioShell() {
     updateSplitSizes,
     setActiveTab,
     setMaximizedPanel,
+    runTests,
+    isRunningCode,
     toast,
     dismissToast,
   } = useWorkspace();
@@ -60,6 +62,29 @@ function StudioShell() {
   useEffect(() => {
     void loadModels();
   }, [loadModels]);
+
+  // Global Ctrl+Enter / Cmd+Enter runs Python tests (including while typing in Monaco Editor),
+  // while leaving regular <textarea> inputs like the AI Relay prompt unaffected.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
+      if (byokModalOpen) return;
+
+      const target = event.target;
+      const isRegularTextarea =
+        target instanceof HTMLTextAreaElement && !target.classList.contains('inputarea');
+      if (isRegularTextarea) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      if (!isRunningCode) {
+        void runTests('all');
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [byokModalOpen, isRunningCode, runTests]);
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-100 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 transition-colors duration-200">
