@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import ByokModal from '@/components/ByokModal';
+import LandingPage from '@/components/LandingPage';
 import StudioHeader from '@/components/StudioHeader';
 import { WorkspaceProvider, useWorkspace } from '@/context/WorkspaceContext';
+import type { ArenaMode } from '@/types/arena';
 import type { ModelOption } from '@/types/workbench';
 import JsonLayoutRenderer from '@/workbench/JsonLayoutRenderer';
 import { renderRegisteredPanel } from '@/workbench/PanelRegistry';
@@ -31,16 +33,28 @@ function StudioShell() {
     updateSplitSizes,
     setActiveTab,
     setMaximizedPanel,
+    setArenaMode,
     runTests,
     isRunningCode,
     toast,
     dismissToast,
   } = useWorkspace();
 
+  const [showLanding, setShowLanding] = useState<boolean>(
+    () => window.location.hash !== '#studio'
+  );
   const [models, setModels] = useState<ModelOption[]>(FALLBACK_MODELS);
   const [modelsLoading, setModelsLoading] = useState<boolean>(true);
   const [vaultSealed, setVaultSealed] = useState<boolean>(false);
   const [byokModalOpen, setByokModalOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setShowLanding(window.location.hash !== '#studio');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   const loadModels = useCallback(async () => {
     setModelsLoading(true);
@@ -66,6 +80,8 @@ function StudioShell() {
   // Global Ctrl+Enter / Cmd+Enter runs Python tests (including while typing in Monaco Editor),
   // while leaving regular <textarea> inputs like the AI Relay prompt unaffected.
   useEffect(() => {
+    if (showLanding) return;
+
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
       if (byokModalOpen) return;
@@ -84,7 +100,24 @@ function StudioShell() {
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [byokModalOpen, isRunningCode, runTests]);
+  }, [showLanding, byokModalOpen, isRunningCode, runTests]);
+
+  const handleLaunchStudio = (targetMode?: ArenaMode) => {
+    if (targetMode) {
+      setArenaMode(targetMode);
+    }
+    window.location.hash = 'studio';
+    setShowLanding(false);
+  };
+
+  const handleReturnHome = () => {
+    window.history.replaceState(null, '', window.location.pathname);
+    setShowLanding(true);
+  };
+
+  if (showLanding) {
+    return <LandingPage onLaunchStudio={handleLaunchStudio} />;
+  }
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-100 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 transition-colors duration-200">
@@ -93,6 +126,7 @@ function StudioShell() {
         modelsLoading={modelsLoading}
         vaultSealed={vaultSealed}
         onOpenByok={() => setByokModalOpen(true)}
+        onReturnHome={handleReturnHome}
       />
 
       <main className="flex-1 min-h-0 p-2 sm:p-2.5 overflow-hidden">

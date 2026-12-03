@@ -23,6 +23,7 @@ interface StudioHeaderProps {
   modelsLoading: boolean;
   vaultSealed: boolean;
   onOpenByok: () => void;
+  onReturnHome?: () => void;
 }
 
 const MODE_OPTIONS: Array<{ id: ArenaMode; label: string }> = [
@@ -37,6 +38,7 @@ export default function StudioHeader({
   modelsLoading,
   vaultSealed,
   onOpenByok,
+  onReturnHome,
 }: StudioHeaderProps) {
   const {
     darkMode,
@@ -58,17 +60,22 @@ export default function StudioHeader({
 
   return (
     <header className="shrink-0 border-b border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#0B1120] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
-      {/* Left: Brand, Arena Mode Switcher, Layout Picker & Run Control */}
+      {/* Left: Brand (Returns to Landing), Arena Mode Switcher, Layout Picker & Run Control */}
       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-wrap">
-        <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onReturnHome}
+          title="Return to OpenForge AI overview page"
+          className="flex items-center gap-2 shrink-0 hover:opacity-85 transition-opacity text-left"
+        >
           <div className="h-7 w-7 rounded-lg bg-gradient-to-br from-[#0EA5E9] to-[#14B8A6] flex items-center justify-center shadow-sm shadow-sky-500/20">
             <Terminal className="h-3.5 w-3.5 text-white" />
           </div>
           <span className="font-semibold tracking-tight text-sm">OpenForge AI</span>
           <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-600 dark:text-[#0EA5E9] border border-sky-500/20">
-            Stage 7 • DPI
+            DPI Studio
           </span>
-        </div>
+        </button>
 
         <div className="h-4 w-px bg-slate-200 dark:bg-[#1E293B] hidden sm:block" />
 
