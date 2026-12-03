@@ -8,7 +8,27 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { pickFallbackChallenge } from '@/arenas/fallbackChallenges';
+import {
+  computeGuardrailAuditScore,
+  verifyGuardrailPreflight,
+} from '@/arenas/guardrailAuditor';
+import { pickFallbackGuardrailChallenge } from '@/arenas/guardrailChallenges';
+import { computeArenaScore, verifyChallengePreflight } from '@/arenas/preflightGate';
 import { pyodideManager } from '@/sandbox/PyodideManager';
+import type {
+  ArenaChallenge,
+  ArenaDifficulty,
+  ArenaMode,
+  ArenaScoreBreakdown,
+  PreflightGateReport,
+} from '@/types/arena';
+import type {
+  GuardrailAuditScore,
+  GuardrailCategory,
+  GuardrailChallenge,
+  GuardrailPreflightReport,
+} from '@/types/guardrails';
 import type {
   ExecutionRunResult,
   FlightSnapshot,
@@ -51,6 +71,64 @@ interface ActionResult {
   error?: string;
 }
 
+interface GeneratedApiDraft {
+  title: string;
+  brief: string;
+  entryFile: string;
+  files: Record<string, string>;
+  folders: string[];
+  hints: string[];
+  bugSymptom?: string;
+  hallucinationCategory?: string;
+}
+
+interface ArenaGenerateApiSuccess {
+  ok: true;
+  provider: string;
+  model: string;
+  keySource: 'trust_pool' | 'learner_byok';
+  latencyMs: number;
+  repaired: boolean;
+  challenge: GeneratedApiDraft;
+}
+
+interface ArenaGenerateApiError {
+  ok: false;
+  error: string;
+}
+
+type ArenaGenerateApiResponse = ArenaGenerateApiSuccess | ArenaGenerateApiError;
+
+interface GeneratedGuardrailApiDraft {
+  title: string;
+  category: GuardrailCategory;
+  brief: string;
+  threatModel: string;
+  entryFile: string;
+  files: Record<string, string>;
+  folders: string[];
+  hints: string[];
+}
+
+interface GuardrailGenerateApiSuccess {
+  ok: true;
+  provider: string;
+  model: string;
+  keySource: 'trust_pool' | 'learner_byok';
+  latencyMs: number;
+  repaired: boolean;
+  challenge: GeneratedGuardrailApiDraft;
+}
+
+interface GuardrailGenerateApiError {
+  ok: false;
+  error: string;
+}
+
+type GuardrailGenerateApiResponse =
+  | GuardrailGenerateApiSuccess
+  | GuardrailGenerateApiError;
+
 interface WorkspaceContextValue {
   darkMode: boolean;
   toggleDarkMode: () => void;
@@ -90,6 +168,39 @@ interface WorkspaceContextValue {
   killExecution: () => void;
   flightSnapshots: FlightSnapshot[];
   restoreFlightSnapshot: (snapshotId: string) => void;
+  arenaMode: ArenaMode;
+  setArenaMode: (mode: ArenaMode) => void;
+  activeChallenge: ArenaChallenge | null;
+  preflightReport: PreflightGateReport | null;
+  arenaScore: ArenaScoreBreakdown | null;
+  activeGuardrailChallenge: GuardrailChallenge | null;
+  guardrailPreflight: GuardrailPreflightReport | null;
+  guardrailAuditScore: GuardrailAuditScore | null;
+  arenaAttempts: number;
+  isGeneratingArena: boolean;
+  generationStage: string;
+  generationNotice: string | null;
+  generateArenaChallenge: (
+    arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
+    topic: string,
+    difficulty: ArenaDifficulty
+  ) => Promise<boolean>;
+  loadFallbackArenaChallenge: (
+    arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
+    topic: string,
+    difficulty: ArenaDifficulty
+  ) => Promise<boolean>;
+  submitArenaSolution: () => Promise<ArenaScoreBreakdown | null>;
+  generateGuardrailChallenge: (
+    topic: string,
+    difficulty: ArenaDifficulty
+  ) => Promise<boolean>;
+  loadFallbackGuardrailChallenge: (
+    topic: string,
+    difficulty: ArenaDifficulty
+  ) => Promise<boolean>;
+  submitGuardrailAudit: () => Promise<GuardrailAuditScore | null>;
+  returnToSandbox: () => void;
   selectedModel: string;
   setSelectedModel: (modelId: string) => void;
   byok: ByokConfig;
@@ -202,7 +313,7 @@ function computeEditDiff(before: string, after: string): EditDiffPayload {
   };
 }
 
-function detectMistakeTags(result: ExecutionRunResult): MistakeTag[] {
+function detectMistakeTags(result: ExecutionRunResult, mode: ArenaMode): MistakeTag[] {
   const tags = new Set<MistakeTag>();
   if (result.timedOut) {
     tags.add('infinite_loop');
@@ -224,12 +335,17 @@ function detectMistakeTags(result: ExecutionRunResult): MistakeTag[] {
 
   if (
     result.mode === 'tests' &&
-    result.trainTotal > 0 &&
-    result.trainPassed === result.trainTotal &&
     result.hiddenTotal > 0 &&
     result.hiddenPassed < result.hiddenTotal
   ) {
-    tags.add('edge_case_miss');
+    if (mode === 'arena_3_guardrails') {
+      tags.add('missing_guardrail');
+    } else if (result.trainTotal > 0 && result.trainPassed === result.trainTotal) {
+      tags.add('edge_case_miss');
+      if (mode === 'arena_2_hallucination_lab') {
+        tags.add('silent_hallucination');
+      }
+    }
   }
 
   return Array.from(tags);
@@ -326,6 +442,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
   ]);
 
+  // Stage 4 & Stage 5 Arena State
+  const [arenaMode, setArenaModeState] = useState<ArenaMode>('studio');
+  const [activeChallenge, setActiveChallenge] = useState<ArenaChallenge | null>(null);
+  const [preflightReport, setPreflightReport] = useState<PreflightGateReport | null>(null);
+  const [arenaScore, setArenaScore] = useState<ArenaScoreBreakdown | null>(null);
+  const [activeGuardrailChallenge, setActiveGuardrailChallenge] =
+    useState<GuardrailChallenge | null>(null);
+  const [guardrailPreflight, setGuardrailPreflight] =
+    useState<GuardrailPreflightReport | null>(null);
+  const [guardrailAuditScore, setGuardrailAuditScore] =
+    useState<GuardrailAuditScore | null>(null);
+  const [arenaAttempts, setArenaAttempts] = useState<number>(0);
+  const [isGeneratingArena, setIsGeneratingArena] = useState<boolean>(false);
+  const [generationStage, setGenerationStage] = useState<string>('');
+  const [generationNotice, setGenerationNotice] = useState<string | null>(null);
+
   const [selectedModel, setSelectedModel] = useState<string>('auto');
   const [byok, setByokState] = useState<ByokConfig>(DEFAULT_BYOK);
   const [toast, setToast] = useState<ToastNotice | null>(null);
@@ -333,6 +465,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const filesRef = useRef<Record<string, VirtualFile>>(files);
   const foldersRef = useRef<string[]>(folders);
   const activeFilePathRef = useRef<string | null>(activeFilePath);
+  const arenaModeRef = useRef<ArenaMode>(arenaMode);
+  const arenaAttemptsRef = useRef<number>(arenaAttempts);
 
   useEffect(() => {
     filesRef.current = files;
@@ -345,6 +479,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     activeFilePathRef.current = activeFilePath;
   }, [activeFilePath]);
+
+  useEffect(() => {
+    arenaModeRef.current = arenaMode;
+  }, [arenaMode]);
+
+  useEffect(() => {
+    arenaAttemptsRef.current = arenaAttempts;
+  }, [arenaAttempts]);
 
   const lastCommittedContentRef = useRef<Record<string, string>>(
     toPlainFileMap(INITIAL_VIRTUAL_FILES)
@@ -373,7 +515,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3800);
+    const timer = window.setTimeout(() => setToast(null), 4200);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
@@ -431,7 +573,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeFilePathRef.current = path;
       setActiveFilePath(path);
       recordTelemetry({
-        arena: 'studio',
+        arena: arenaModeRef.current,
         eventType: 'file_opened',
         filePath: path,
         mistakeTags: [],
@@ -453,7 +595,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         updatedAt: new Date().toISOString(),
       };
 
-      // Update ref synchronously so immediate Run File / Run Tests never sees stale text
       filesRef.current = {
         ...filesRef.current,
         [path]: updatedFile,
@@ -480,7 +621,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         lastCommittedContentRef.current[path] = nextContent;
 
         recordTelemetry({
-          arena: 'studio',
+          arena: arenaModeRef.current,
           eventType: 'edit_diff',
           filePath: path,
           mistakeTags: [],
@@ -555,7 +696,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setActiveFilePath(normalized);
 
       recordTelemetry({
-        arena: 'studio',
+        arena: arenaModeRef.current,
         eventType: 'file_created',
         filePath: normalized,
         mistakeTags: [],
@@ -596,7 +737,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setFolders(nextFolders);
 
       recordTelemetry({
-        arena: 'studio',
+        arena: arenaModeRef.current,
         eventType: 'file_created',
         filePath: normalized,
         mistakeTags: [],
@@ -716,7 +857,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       recordTelemetry({
-        arena: 'studio',
+        arena: arenaModeRef.current,
         eventType: 'file_renamed',
         filePath: newPath,
         mistakeTags: [],
@@ -794,7 +935,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
 
       recordTelemetry({
-        arena: 'studio',
+        arena: arenaModeRef.current,
         eventType: 'file_deleted',
         filePath: targetPath,
         mistakeTags: [],
@@ -824,7 +965,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setLayout(cloned);
       setMaximizedPanel(null);
       recordTelemetry({
-        arena: 'studio',
+        arena: arenaModeRef.current,
         eventType: 'layout_changed',
         mistakeTags: [],
         payload: {
@@ -860,9 +1001,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setLastRun(result);
       setRunHistory((prev) => [result, ...prev].slice(0, MAX_RUN_HISTORY));
 
-      const mistakeTags = detectMistakeTags(result);
+      const currentArena = arenaModeRef.current;
+      const mistakeTags = detectMistakeTags(result, currentArena);
       recordTelemetry({
-        arena: 'studio',
+        arena: currentArena,
         eventType: 'test_run',
         filePath: result.targetFile,
         mistakeTags,
@@ -1013,7 +1155,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setActiveFilePath(nextActive);
 
       recordTelemetry({
-        arena: 'studio',
+        arena: arenaModeRef.current,
         eventType: 'edit_diff',
         filePath: nextActive ?? undefined,
         mistakeTags: [],
@@ -1030,6 +1172,693 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       pushToast('pass', `Restored workspace to "${target.label}".`);
     },
     [flightSnapshots, recordTelemetry, pushToast]
+  );
+
+  // Shared helper to swap the virtual workspace for any Arena 1/2/3 mission
+  const mountMissionFiles = useCallback(
+    (
+      arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab' | 'arena_3_guardrails',
+      title: string,
+      missionId: string,
+      entryFile: string,
+      missionFiles: Record<string, string>,
+      missionFolders: string[],
+      source: 'live_ai' | 'fallback_bank',
+      preflightPassed: boolean
+    ) => {
+      Object.values(diffTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
+      diffTimersRef.current = {};
+
+      const now = new Date().toISOString();
+      const nextFiles: Record<string, VirtualFile> = {};
+      for (const [path, content] of Object.entries(missionFiles)) {
+        nextFiles[path] = {
+          path,
+          content,
+          language: inferLanguage(path),
+          dirty: false,
+          updatedAt: now,
+        };
+      }
+
+      const nextFolders = Array.from(
+        new Set([
+          ...missionFolders,
+          ...Object.keys(missionFiles).flatMap(collectAncestorFolders),
+        ])
+      ).sort();
+
+      const entryPath = nextFiles[entryFile]
+        ? entryFile
+        : Object.keys(nextFiles).sort()[0] ?? null;
+
+      lastCommittedContentRef.current = { ...missionFiles };
+      filesRef.current = nextFiles;
+      foldersRef.current = nextFolders;
+      activeFilePathRef.current = entryPath;
+      arenaModeRef.current = arena;
+      arenaAttemptsRef.current = 0;
+
+      setFiles(nextFiles);
+      setFolders(nextFolders);
+      setActiveFilePath(entryPath);
+      setArenaModeState(arena);
+      setArenaAttempts(0);
+      setLastRun(null);
+
+      setFlightSnapshots([
+        {
+          id: makeId('snap'),
+          timestamp: now,
+          label: `Mission Start: ${title}`,
+          eventType: 'init',
+          activeFilePath: entryPath,
+          changedFilePath: entryPath ?? undefined,
+          files: { ...missionFiles },
+          folders: nextFolders,
+        },
+      ]);
+
+      recordTelemetry({
+        arena,
+        eventType: 'file_opened',
+        filePath: entryPath ?? undefined,
+        mistakeTags: [],
+        payload: {
+          nodeType: 'file',
+          challengeId: missionId,
+          source,
+          preflightPassed,
+        },
+      });
+    },
+    [recordTelemetry]
+  );
+
+  const loadChallengeWorkspace = useCallback(
+    (challenge: ArenaChallenge, report: PreflightGateReport) => {
+      mountMissionFiles(
+        challenge.arena,
+        challenge.title,
+        challenge.id,
+        challenge.entryFile,
+        challenge.files,
+        challenge.folders,
+        challenge.source,
+        report.passed
+      );
+      setActiveChallenge(challenge);
+      setPreflightReport(report);
+      setArenaScore(null);
+      setActiveGuardrailChallenge(null);
+      setGuardrailPreflight(null);
+      setGuardrailAuditScore(null);
+    },
+    [mountMissionFiles]
+  );
+
+  const loadGuardrailWorkspace = useCallback(
+    (challenge: GuardrailChallenge, report: GuardrailPreflightReport) => {
+      mountMissionFiles(
+        'arena_3_guardrails',
+        challenge.title,
+        challenge.id,
+        challenge.entryFile,
+        challenge.files,
+        challenge.folders,
+        challenge.source,
+        report.passed
+      );
+      setActiveGuardrailChallenge(challenge);
+      setGuardrailPreflight(report);
+      setGuardrailAuditScore(null);
+      setActiveChallenge(null);
+      setPreflightReport(null);
+      setArenaScore(null);
+    },
+    [mountMissionFiles]
+  );
+
+  const buildByokHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (byok.enabled && byok.apiKey.trim()) {
+      headers['X-OpenForge-BYOK-Key'] = byok.apiKey.trim();
+      headers['X-OpenForge-BYOK-Provider'] = byok.provider;
+      headers['X-OpenForge-BYOK-Model'] = byok.model.trim();
+      if (byok.provider === 'custom' && byok.customBaseUrl.trim()) {
+        headers['X-OpenForge-BYOK-BaseUrl'] = byok.customBaseUrl.trim();
+      }
+    }
+    return headers;
+  }, [byok]);
+
+  const requestArenaDraft = useCallback(
+    async (
+      arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
+      topic: string,
+      difficulty: ArenaDifficulty,
+      repairContext?: { previousDraft: GeneratedApiDraft; gateError: string }
+    ): Promise<ArenaGenerateApiResponse> => {
+      try {
+        const response = await fetch('/api/arena-generate', {
+          method: 'POST',
+          headers: buildByokHeaders(),
+          body: JSON.stringify({
+            arena,
+            topic,
+            difficulty,
+            modelId: selectedModel,
+            repairContext,
+          }),
+        });
+
+        const payload = (await response.json()) as ArenaGenerateApiResponse;
+        if (payload.ok) {
+          recordTelemetry({
+            arena,
+            eventType: 'ai_relay_call',
+            filePath: payload.challenge.entryFile,
+            mistakeTags: [],
+            payload: {
+              provider: payload.provider,
+              model: payload.model,
+              keySource: payload.keySource,
+              latencyMs: payload.latencyMs,
+              repaired: payload.repaired,
+              ok: true,
+            },
+          });
+        } else {
+          recordTelemetry({
+            arena,
+            eventType: 'ai_relay_call',
+            mistakeTags: ['schema_violation'],
+            payload: {
+              provider: byok.enabled ? byok.provider : selectedModel,
+              model: byok.enabled ? byok.model : selectedModel,
+              keySource: byok.enabled ? 'learner_byok' : 'trust_pool',
+              latencyMs: 0,
+              repaired: false,
+              ok: false,
+            },
+          });
+        }
+        return payload;
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error contacting /api/arena-generate.',
+        };
+      }
+    },
+    [buildByokHeaders, byok, selectedModel, recordTelemetry]
+  );
+
+  const requestGuardrailDraft = useCallback(
+    async (
+      topic: string,
+      difficulty: ArenaDifficulty,
+      repairContext?: { previousDraft: GeneratedGuardrailApiDraft; gateError: string }
+    ): Promise<GuardrailGenerateApiResponse> => {
+      try {
+        const response = await fetch('/api/guardrail-generate', {
+          method: 'POST',
+          headers: buildByokHeaders(),
+          body: JSON.stringify({
+            topic,
+            difficulty,
+            modelId: selectedModel,
+            repairContext,
+          }),
+        });
+
+        const payload = (await response.json()) as GuardrailGenerateApiResponse;
+        if (payload.ok) {
+          recordTelemetry({
+            arena: 'arena_3_guardrails',
+            eventType: 'ai_relay_call',
+            filePath: payload.challenge.entryFile,
+            mistakeTags: [],
+            payload: {
+              provider: payload.provider,
+              model: payload.model,
+              keySource: payload.keySource,
+              latencyMs: payload.latencyMs,
+              repaired: payload.repaired,
+              ok: true,
+            },
+          });
+        } else {
+          recordTelemetry({
+            arena: 'arena_3_guardrails',
+            eventType: 'ai_relay_call',
+            mistakeTags: ['schema_violation'],
+            payload: {
+              provider: byok.enabled ? byok.provider : selectedModel,
+              model: byok.enabled ? byok.model : selectedModel,
+              keySource: byok.enabled ? 'learner_byok' : 'trust_pool',
+              latencyMs: 0,
+              repaired: false,
+              ok: false,
+            },
+          });
+        }
+        return payload;
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error contacting /api/guardrail-generate.',
+        };
+      }
+    },
+    [buildByokHeaders, byok, selectedModel, recordTelemetry]
+  );
+
+  const loadFallbackArenaChallenge = useCallback(
+    async (
+      arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
+      topic: string,
+      difficulty: ArenaDifficulty
+    ): Promise<boolean> => {
+      if (isGeneratingArena || isRunningCode) return false;
+      setIsGeneratingArena(true);
+      setGenerationNotice(null);
+      setGenerationStage('Verifying offline fallback mission in Pyodide...');
+
+      try {
+        const fallback = pickFallbackChallenge(arena, topic, difficulty);
+        const report = await verifyChallengePreflight(fallback, 1);
+        loadChallengeWorkspace(fallback, report);
+        pushToast('pass', `Loaded verified fallback: ${fallback.title}`);
+        return true;
+      } finally {
+        setIsGeneratingArena(false);
+        setGenerationStage('');
+      }
+    },
+    [isGeneratingArena, isRunningCode, loadChallengeWorkspace, pushToast]
+  );
+
+  const generateArenaChallenge = useCallback(
+    async (
+      arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
+      topic: string,
+      difficulty: ArenaDifficulty
+    ): Promise<boolean> => {
+      if (isGeneratingArena || isRunningCode) return false;
+
+      setIsGeneratingArena(true);
+      setGenerationNotice(null);
+      setGenerationStage(
+        arena === 'arena_1_bare_metal'
+          ? 'Synthesizing bare-metal stub challenge via open-weight AI...'
+          : 'Synthesizing multi-folder hallucination lab via open-weight AI...'
+      );
+
+      let fallbackReason = 'Upstream AI providers were unavailable.';
+      let totalGateAttempts = 0;
+
+      try {
+        const firstApi = await requestArenaDraft(arena, topic, difficulty);
+        if (firstApi.ok) {
+          const candidate1: ArenaChallenge = {
+            id: makeId(arena === 'arena_1_bare_metal' ? 'a1' : 'a2'),
+            arena,
+            title: firstApi.challenge.title,
+            topic,
+            difficulty,
+            brief: firstApi.challenge.brief,
+            entryFile: firstApi.challenge.entryFile,
+            folders: firstApi.challenge.folders,
+            files: firstApi.challenge.files,
+            hints: firstApi.challenge.hints,
+            bugSymptom: firstApi.challenge.bugSymptom,
+            hallucinationCategory: firstApi.challenge.hallucinationCategory,
+            source: 'live_ai',
+            provider: firstApi.provider,
+            model: firstApi.model,
+            keySource: firstApi.keySource,
+            latencyMs: firstApi.latencyMs,
+            repairedByAi: firstApi.repaired,
+            repairedByGate: false,
+          };
+
+          setGenerationStage('Running automated Pyodide Pre-Flight Verification Gate...');
+          totalGateAttempts = 1;
+          const gate1 = await verifyChallengePreflight(candidate1, 1);
+
+          if (gate1.passed) {
+            loadChallengeWorkspace(candidate1, gate1);
+            pushToast('pass', `Pre-Flight Gate passed — ${candidate1.title} ready.`);
+            return true;
+          }
+
+          fallbackReason = gate1.failureReason || gate1.summary;
+          setGenerationStage('Pre-Flight Gate caught flaw — running targeted AI repair pass...');
+
+          const secondApi = await requestArenaDraft(arena, topic, difficulty, {
+            previousDraft: firstApi.challenge,
+            gateError: fallbackReason,
+          });
+
+          if (secondApi.ok) {
+            const candidate2: ArenaChallenge = {
+              id: makeId(arena === 'arena_1_bare_metal' ? 'a1' : 'a2'),
+              arena,
+              title: secondApi.challenge.title,
+              topic,
+              difficulty,
+              brief: secondApi.challenge.brief,
+              entryFile: secondApi.challenge.entryFile,
+              folders: secondApi.challenge.folders,
+              files: secondApi.challenge.files,
+              hints: secondApi.challenge.hints,
+              bugSymptom: secondApi.challenge.bugSymptom,
+              hallucinationCategory: secondApi.challenge.hallucinationCategory,
+              source: 'live_ai',
+              provider: secondApi.provider,
+              model: secondApi.model,
+              keySource: secondApi.keySource,
+              latencyMs: secondApi.latencyMs,
+              repairedByAi: secondApi.repaired,
+              repairedByGate: true,
+            };
+
+            setGenerationStage('Re-verifying repaired mission in Pyodide...');
+            totalGateAttempts = 2;
+            const gate2 = await verifyChallengePreflight(candidate2, 2);
+
+            if (gate2.passed) {
+              loadChallengeWorkspace(candidate2, gate2);
+              pushToast('pass', `Auto-repaired & Gate Verified — ${candidate2.title} ready.`);
+              return true;
+            }
+            fallbackReason = gate2.failureReason || gate2.summary;
+          } else {
+            fallbackReason = secondApi.error;
+          }
+        } else {
+          fallbackReason = firstApi.error;
+        }
+
+        setGenerationStage('Loading Pyodide-verified offline fallback mission...');
+        const fallback = pickFallbackChallenge(arena, topic, difficulty);
+        const fallbackReport = await verifyChallengePreflight(fallback, totalGateAttempts + 1);
+        loadChallengeWorkspace(fallback, fallbackReport);
+        setGenerationNotice(
+          `Loaded pre-verified fallback lab (${fallbackReason}). You can click Generate again anytime.`
+        );
+        pushToast('warn', `Loaded verified fallback lab: ${fallback.title}`);
+        return true;
+      } finally {
+        setIsGeneratingArena(false);
+        setGenerationStage('');
+      }
+    },
+    [isGeneratingArena, isRunningCode, requestArenaDraft, loadChallengeWorkspace, pushToast]
+  );
+
+  const loadFallbackGuardrailChallenge = useCallback(
+    async (topic: string, difficulty: ArenaDifficulty): Promise<boolean> => {
+      if (isGeneratingArena || isRunningCode) return false;
+      setIsGeneratingArena(true);
+      setGenerationNotice(null);
+      setGenerationStage('Verifying offline Guardrail lab in Pyodide...');
+
+      try {
+        const fallback = pickFallbackGuardrailChallenge(topic, difficulty);
+        const report = await verifyGuardrailPreflight(fallback, 1);
+        loadGuardrailWorkspace(fallback, report);
+        pushToast('pass', `Loaded verified guardrail lab: ${fallback.title}`);
+        return true;
+      } finally {
+        setIsGeneratingArena(false);
+        setGenerationStage('');
+      }
+    },
+    [isGeneratingArena, isRunningCode, loadGuardrailWorkspace, pushToast]
+  );
+
+  const generateGuardrailChallenge = useCallback(
+    async (topic: string, difficulty: ArenaDifficulty): Promise<boolean> => {
+      if (isGeneratingArena || isRunningCode) return false;
+
+      setIsGeneratingArena(true);
+      setGenerationNotice(null);
+      setGenerationStage('Synthesizing Guardrails Engineering Lab via open-weight AI...');
+
+      let fallbackReason = 'Upstream AI providers were unavailable.';
+      let totalGateAttempts = 0;
+
+      try {
+        const firstApi = await requestGuardrailDraft(topic, difficulty);
+        if (firstApi.ok) {
+          const candidate1: GuardrailChallenge = {
+            id: makeId('a3'),
+            arena: 'arena_3_guardrails',
+            title: firstApi.challenge.title,
+            topic,
+            category: firstApi.challenge.category,
+            difficulty,
+            brief: firstApi.challenge.brief,
+            threatModel: firstApi.challenge.threatModel,
+            entryFile: firstApi.challenge.entryFile,
+            folders: firstApi.challenge.folders,
+            files: firstApi.challenge.files,
+            hints: firstApi.challenge.hints,
+            source: 'live_ai',
+            provider: firstApi.provider,
+            model: firstApi.model,
+            keySource: firstApi.keySource,
+            latencyMs: firstApi.latencyMs,
+            repairedByAi: firstApi.repaired,
+            repairedByGate: false,
+          };
+
+          setGenerationStage('Running Pyodide Guardrail Pre-Flight Gate...');
+          totalGateAttempts = 1;
+          const gate1 = await verifyGuardrailPreflight(candidate1, 1);
+
+          if (gate1.passed) {
+            loadGuardrailWorkspace(candidate1, gate1);
+            pushToast('pass', `Guardrail Gate passed — ${candidate1.title} ready.`);
+            return true;
+          }
+
+          fallbackReason = gate1.failureReason || gate1.summary;
+          setGenerationStage('Pre-Flight Gate caught flaw — running targeted AI repair pass...');
+
+          const secondApi = await requestGuardrailDraft(topic, difficulty, {
+            previousDraft: firstApi.challenge,
+            gateError: fallbackReason,
+          });
+
+          if (secondApi.ok) {
+            const candidate2: GuardrailChallenge = {
+              id: makeId('a3'),
+              arena: 'arena_3_guardrails',
+              title: secondApi.challenge.title,
+              topic,
+              category: secondApi.challenge.category,
+              difficulty,
+              brief: secondApi.challenge.brief,
+              threatModel: secondApi.challenge.threatModel,
+              entryFile: secondApi.challenge.entryFile,
+              folders: secondApi.challenge.folders,
+              files: secondApi.challenge.files,
+              hints: secondApi.challenge.hints,
+              source: 'live_ai',
+              provider: secondApi.provider,
+              model: secondApi.model,
+              keySource: secondApi.keySource,
+              latencyMs: secondApi.latencyMs,
+              repairedByAi: secondApi.repaired,
+              repairedByGate: true,
+            };
+
+            setGenerationStage('Re-verifying repaired guardrail lab in Pyodide...');
+            totalGateAttempts = 2;
+            const gate2 = await verifyGuardrailPreflight(candidate2, 2);
+
+            if (gate2.passed) {
+              loadGuardrailWorkspace(candidate2, gate2);
+              pushToast('pass', `Auto-repaired & Gate Verified — ${candidate2.title} ready.`);
+              return true;
+            }
+            fallbackReason = gate2.failureReason || gate2.summary;
+          } else {
+            fallbackReason = secondApi.error;
+          }
+        } else {
+          fallbackReason = firstApi.error;
+        }
+
+        setGenerationStage('Loading Pyodide-verified offline guardrail lab...');
+        const fallback = pickFallbackGuardrailChallenge(topic, difficulty);
+        const fallbackReport = await verifyGuardrailPreflight(fallback, totalGateAttempts + 1);
+        loadGuardrailWorkspace(fallback, fallbackReport);
+        setGenerationNotice(
+          `Loaded pre-verified guardrail lab (${fallbackReason}). You can click Generate again anytime.`
+        );
+        pushToast('warn', `Loaded verified guardrail lab: ${fallback.title}`);
+        return true;
+      } finally {
+        setIsGeneratingArena(false);
+        setGenerationStage('');
+      }
+    },
+    [isGeneratingArena, isRunningCode, requestGuardrailDraft, loadGuardrailWorkspace, pushToast]
+  );
+
+  const submitArenaSolution = useCallback(async (): Promise<ArenaScoreBreakdown | null> => {
+    if (!activeChallenge || isRunningCode || isGeneratingArena) return null;
+    const nextAttempts = arenaAttemptsRef.current + 1;
+    arenaAttemptsRef.current = nextAttempts;
+    setArenaAttempts(nextAttempts);
+
+    const result = await runTests('all');
+    const score = computeArenaScore(activeChallenge, result, nextAttempts);
+    setArenaScore(score);
+
+    pushToast(
+      score.passedAll ? 'pass' : result.timedOut ? 'warn' : 'fail',
+      `Grade ${score.grade} (${score.totalScore}/100) — Train ${score.trainPassed}/${score.trainTotal}, Hidden ${score.hiddenPassed}/${score.hiddenTotal}`
+    );
+    return score;
+  }, [activeChallenge, isRunningCode, isGeneratingArena, runTests, pushToast]);
+
+  const submitGuardrailAudit = useCallback(async (): Promise<GuardrailAuditScore | null> => {
+    if (!activeGuardrailChallenge || isRunningCode || isGeneratingArena) return null;
+    const nextAttempts = arenaAttemptsRef.current + 1;
+    arenaAttemptsRef.current = nextAttempts;
+    setArenaAttempts(nextAttempts);
+
+    const result = await runTests('all');
+    const audit = computeGuardrailAuditScore(activeGuardrailChallenge, result, nextAttempts);
+    setGuardrailAuditScore(audit);
+
+    recordTelemetry({
+      arena: 'arena_3_guardrails',
+      eventType: 'guardrail_check',
+      filePath: activeGuardrailChallenge.entryFile,
+      mistakeTags: audit.passedAll ? [] : ['missing_guardrail'],
+      payload: {
+        category: activeGuardrailChallenge.category,
+        benignPassRate: audit.benignPassRate,
+        attackBlockRate: audit.attackBlockRate,
+        totalScore: audit.totalScore,
+        grade: audit.grade,
+        attempts: nextAttempts,
+      },
+    });
+
+    pushToast(
+      audit.passedAll ? 'pass' : result.timedOut ? 'warn' : 'fail',
+      `Audit Grade ${audit.grade} (${audit.totalScore}/100) — Benign ${audit.benignPassRate}%, Blocked ${audit.attackBlockRate}%`
+    );
+    return audit;
+  }, [
+    activeGuardrailChallenge,
+    isRunningCode,
+    isGeneratingArena,
+    runTests,
+    recordTelemetry,
+    pushToast,
+  ]);
+
+  const returnToSandbox = useCallback(() => {
+    Object.values(diffTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
+    diffTimersRef.current = {};
+
+    const starterFiles = { ...INITIAL_VIRTUAL_FILES };
+    const starterFolders = [...INITIAL_FOLDERS];
+
+    lastCommittedContentRef.current = toPlainFileMap(starterFiles);
+    filesRef.current = starterFiles;
+    foldersRef.current = starterFolders;
+    activeFilePathRef.current = 'src/main.py';
+    arenaModeRef.current = 'studio';
+    arenaAttemptsRef.current = 0;
+
+    setFiles(starterFiles);
+    setFolders(starterFolders);
+    setActiveFilePath('src/main.py');
+    setArenaModeState('studio');
+    setActiveChallenge(null);
+    setPreflightReport(null);
+    setArenaScore(null);
+    setActiveGuardrailChallenge(null);
+    setGuardrailPreflight(null);
+    setGuardrailAuditScore(null);
+    setArenaAttempts(0);
+    setGenerationNotice(null);
+    setLastRun(null);
+
+    setFlightSnapshots([
+      {
+        id: makeId('snap'),
+        timestamp: new Date().toISOString(),
+        label: 'Returned to starter sandbox',
+        eventType: 'init',
+        activeFilePath: 'src/main.py',
+        changedFilePath: 'src/main.py',
+        files: toPlainFileMap(starterFiles),
+        folders: starterFolders,
+      },
+    ]);
+
+    pushToast('pass', 'Returned to Free Sandbox workspace.');
+  }, [pushToast]);
+
+  const setArenaMode = useCallback(
+    (mode: ArenaMode) => {
+      arenaModeRef.current = mode;
+      setArenaModeState(mode);
+      setGenerationNotice(null);
+
+      if (mode === 'studio') {
+        if (activeChallenge || activeGuardrailChallenge) {
+          returnToSandbox();
+        }
+        return;
+      }
+
+      if (mode === 'arena_3_guardrails') {
+        if (activeChallenge) {
+          setActiveChallenge(null);
+          setPreflightReport(null);
+          setArenaScore(null);
+          setArenaAttempts(0);
+          arenaAttemptsRef.current = 0;
+        }
+      } else {
+        if (activeGuardrailChallenge) {
+          setActiveGuardrailChallenge(null);
+          setGuardrailPreflight(null);
+          setGuardrailAuditScore(null);
+          setArenaAttempts(0);
+          arenaAttemptsRef.current = 0;
+        }
+        if (activeChallenge && activeChallenge.arena !== mode) {
+          setActiveChallenge(null);
+          setPreflightReport(null);
+          setArenaScore(null);
+          setArenaAttempts(0);
+          arenaAttemptsRef.current = 0;
+        }
+      }
+
+      focusPanel('arena-brief');
+    },
+    [activeChallenge, activeGuardrailChallenge, returnToSandbox, focusPanel]
   );
 
   const setByok = useCallback(
@@ -1088,6 +1917,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       killExecution,
       flightSnapshots,
       restoreFlightSnapshot,
+      arenaMode,
+      setArenaMode,
+      activeChallenge,
+      preflightReport,
+      arenaScore,
+      activeGuardrailChallenge,
+      guardrailPreflight,
+      guardrailAuditScore,
+      arenaAttempts,
+      isGeneratingArena,
+      generationStage,
+      generationNotice,
+      generateArenaChallenge,
+      loadFallbackArenaChallenge,
+      submitArenaSolution,
+      generateGuardrailChallenge,
+      loadFallbackGuardrailChallenge,
+      submitGuardrailAudit,
+      returnToSandbox,
       selectedModel,
       setSelectedModel,
       byok,
@@ -1131,6 +1979,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       killExecution,
       flightSnapshots,
       restoreFlightSnapshot,
+      arenaMode,
+      setArenaMode,
+      activeChallenge,
+      preflightReport,
+      arenaScore,
+      activeGuardrailChallenge,
+      guardrailPreflight,
+      guardrailAuditScore,
+      arenaAttempts,
+      isGeneratingArena,
+      generationStage,
+      generationNotice,
+      generateArenaChallenge,
+      loadFallbackArenaChallenge,
+      submitArenaSolution,
+      generateGuardrailChallenge,
+      loadFallbackGuardrailChallenge,
+      submitGuardrailAudit,
+      returnToSandbox,
       selectedModel,
       byok,
       setByok,

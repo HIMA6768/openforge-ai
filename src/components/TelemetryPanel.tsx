@@ -10,7 +10,7 @@ import {
 import { useWorkspace } from '@/context/WorkspaceContext';
 import type { EditDiffPayload, TelemetryEvent } from '@/types/telemetry';
 
-type FilterGroup = 'all' | 'edits' | 'files' | 'ai' | 'layout';
+type FilterGroup = 'all' | 'edits' | 'files' | 'ai' | 'guardrails' | 'layout';
 
 function matchesFilter(event: TelemetryEvent, filter: FilterGroup): boolean {
   if (filter === 'all') return true;
@@ -24,6 +24,7 @@ function matchesFilter(event: TelemetryEvent, filter: FilterGroup): boolean {
     );
   }
   if (filter === 'ai') return event.eventType === 'ai_relay_call';
+  if (filter === 'guardrails') return event.eventType === 'guardrail_check';
   if (filter === 'layout') return event.eventType === 'layout_changed';
   return true;
 }
@@ -38,6 +39,8 @@ function badgeTone(eventType: TelemetryEvent['eventType']): string {
       return 'bg-rose-500/10 text-rose-700 dark:text-[#F43F5E] border-rose-500/20';
     case 'ai_relay_call':
       return 'bg-teal-500/10 text-teal-700 dark:text-[#14B8A6] border-teal-500/20';
+    case 'guardrail_check':
+      return 'bg-emerald-500/15 text-emerald-700 dark:text-[#10B981] border-emerald-500/30';
     default:
       return 'bg-slate-200/70 dark:bg-[#1E293B] text-slate-600 dark:text-slate-300 border-slate-300/60 dark:border-slate-700';
   }
@@ -51,6 +54,15 @@ function summarizeEvent(event: TelemetryEvent): string {
   if (event.eventType === 'ai_relay_call') {
     const p = event.payload as { provider?: string; latencyMs?: number; keySource?: string };
     return `${p.provider ?? 'relay'} (${p.latencyMs ?? 0} ms) • ${p.keySource ?? 'trust_pool'}`;
+  }
+  if (event.eventType === 'guardrail_check') {
+    const p = event.payload as {
+      category?: string;
+      benignPassRate?: number;
+      attackBlockRate?: number;
+      grade?: string;
+    };
+    return `${p.category ?? 'guardrail'} • benign ${p.benignPassRate ?? 0}% • blocked ${p.attackBlockRate ?? 0}% • Grade ${p.grade ?? 'F'}`;
   }
   if (event.eventType === 'layout_changed') {
     const p = event.payload as { presetId?: string; panelCount?: number };
@@ -100,6 +112,7 @@ export default function TelemetryPanel() {
     { id: 'edits', label: 'Edits' },
     { id: 'files', label: 'Files' },
     { id: 'ai', label: 'AI' },
+    { id: 'guardrails', label: 'Guardrails' },
     { id: 'layout', label: 'Layout' },
   ];
 
@@ -107,7 +120,7 @@ export default function TelemetryPanel() {
     <div className="flex flex-col h-full min-h-0">
       {/* Filter & Export Toolbar */}
       <div className="px-3 py-2 border-b border-slate-200 dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 flex-wrap">
           <Filter className="h-3.5 w-3.5 text-slate-400 mr-1" />
           {filterButtons.map((btn) => (
             <button
@@ -158,8 +171,8 @@ export default function TelemetryPanel() {
           <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 flex flex-col items-center gap-2">
             <Activity className="h-5 w-5 text-slate-400" />
             <span>
-              Edit code, create a file, or run the AI relay to capture standardized Day-1 telemetry
-              events.
+              Edit code, run guardrail audits, or call the AI relay to capture standardized Day-1
+              telemetry events.
             </span>
           </div>
         ) : (

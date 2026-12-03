@@ -1,4 +1,5 @@
 import {
+  Bug,
   Cpu,
   KeyRound,
   LayoutGrid,
@@ -6,11 +7,14 @@ import {
   Moon,
   Play,
   RefreshCw,
+  Shield,
   Square,
   Sun,
+  Swords,
   Terminal,
 } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import type { ArenaMode } from '@/types/arena';
 import type { ModelOption } from '@/types/workbench';
 import { LAYOUT_PRESETS } from '@/workbench/defaultLayout';
 
@@ -20,6 +24,13 @@ interface StudioHeaderProps {
   vaultSealed: boolean;
   onOpenByok: () => void;
 }
+
+const MODE_OPTIONS: Array<{ id: ArenaMode; label: string }> = [
+  { id: 'studio', label: 'Sandbox' },
+  { id: 'arena_1_bare_metal', label: 'Arena 1' },
+  { id: 'arena_2_hallucination_lab', label: 'Arena 2' },
+  { id: 'arena_3_guardrails', label: 'Arena 3' },
+];
 
 export default function StudioHeader({
   models,
@@ -32,6 +43,9 @@ export default function StudioHeader({
     toggleDarkMode,
     layoutPresetId,
     setLayoutPreset,
+    arenaMode,
+    setArenaMode,
+    isGeneratingArena,
     selectedModel,
     setSelectedModel,
     byok,
@@ -44,7 +58,7 @@ export default function StudioHeader({
 
   return (
     <header className="shrink-0 border-b border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#0B1120] px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2.5">
-      {/* Left: Brand, Modular Layout Switcher & Primary Run Control */}
+      {/* Left: Brand, Arena Mode Switcher, Layout Picker & Run Control */}
       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-wrap">
         <div className="flex items-center gap-2 shrink-0">
           <div className="h-7 w-7 rounded-lg bg-gradient-to-br from-[#0EA5E9] to-[#14B8A6] flex items-center justify-center shadow-sm shadow-sky-500/20">
@@ -52,15 +66,46 @@ export default function StudioHeader({
           </div>
           <span className="font-semibold tracking-tight text-sm">OpenForge AI</span>
           <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-600 dark:text-[#0EA5E9] border border-sky-500/20">
-            Stage 3 • DPI
+            Stage 5 • DPI
           </span>
         </div>
 
         <div className="h-4 w-px bg-slate-200 dark:bg-[#1E293B] hidden sm:block" />
 
+        {/* Sandbox | Arena 1 | Arena 2 | Arena 3 Mode Switcher */}
+        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#1E293B] bg-slate-50 dark:bg-[#111827] p-0.5">
+          {MODE_OPTIONS.map((option) => {
+            const active = arenaMode === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                disabled={isGeneratingArena}
+                onClick={() => setArenaMode(option.id)}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium inline-flex items-center gap-1 transition-colors disabled:opacity-50 ${
+                  active
+                    ? option.id === 'arena_3_guardrails'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-[#10B981] shadow-sm'
+                      : option.id === 'arena_2_hallucination_lab'
+                      ? 'bg-amber-500/15 text-amber-700 dark:text-[#F59E0B] shadow-sm'
+                      : option.id === 'arena_1_bare_metal'
+                      ? 'bg-sky-500/15 text-sky-700 dark:text-[#0EA5E9] shadow-sm'
+                      : 'bg-white dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {option.id === 'arena_1_bare_metal' && <Swords className="h-3 w-3" />}
+                {option.id === 'arena_2_hallucination_lab' && <Bug className="h-3 w-3" />}
+                {option.id === 'arena_3_guardrails' && <Shield className="h-3 w-3" />}
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Declarative JSON Layout Preset Picker */}
-        <div className="flex items-center gap-1.5">
-          <LayoutGrid className="h-3.5 w-3.5 text-slate-400 hidden sm:block" />
+        <div className="hidden xl:flex items-center gap-1.5">
+          <LayoutGrid className="h-3.5 w-3.5 text-slate-400" />
           <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#1E293B] bg-slate-50 dark:bg-[#111827] p-0.5">
             {LAYOUT_PRESETS.map((preset) => (
               <button
@@ -95,9 +140,10 @@ export default function StudioHeader({
           ) : (
             <button
               type="button"
+              disabled={isGeneratingArena}
               onClick={() => void runTests('all')}
               title={`Run all Python tests (Ctrl+Enter) — ${workerMessage}`}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-[#0EA5E9] to-[#14B8A6] hover:brightness-110 transition shadow-sm shadow-sky-500/20"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-[#0EA5E9] to-[#14B8A6] hover:brightness-110 transition shadow-sm shadow-sky-500/20 disabled:opacity-50"
             >
               {workerStatus === 'loading' ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin" />
@@ -115,7 +161,6 @@ export default function StudioHeader({
 
       {/* Right: Open-Weight Model Picker, BYOK Pill, Vault Badge & Theme */}
       <div className="flex items-center gap-2 flex-wrap">
-        {/* Open-Weight Model Picker */}
         <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-[#1E293B] bg-slate-50 dark:bg-[#111827] px-2 py-1">
           <Cpu className="h-3.5 w-3.5 text-[#14B8A6] shrink-0" />
           <select
@@ -123,7 +168,7 @@ export default function StudioHeader({
             disabled={modelsLoading || byok.enabled}
             value={selectedModel}
             onChange={(e) => setSelectedModel(e.target.value)}
-            className="bg-transparent text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none disabled:opacity-50 max-w-[180px] sm:max-w-[220px]"
+            className="bg-transparent text-xs font-mono text-slate-700 dark:text-slate-200 focus:outline-none disabled:opacity-50 max-w-[170px] sm:max-w-[210px]"
           >
             {byok.enabled ? (
               <option value="byok">BYOK: {byok.model}</option>
@@ -145,7 +190,6 @@ export default function StudioHeader({
           </select>
         </div>
 
-        {/* Optional Learner BYOK Button */}
         <button
           type="button"
           onClick={onOpenByok}
@@ -159,14 +203,13 @@ export default function StudioHeader({
           <span>{byok.enabled ? `BYOK • ${byok.provider}` : 'BYOK'}</span>
         </button>
 
-        {/* Private Vault & $0 Indicator */}
         <span
           title={
             vaultSealed
               ? 'Private Integrity Vault secret is sealed on Cloudflare server'
               : 'Private Integrity Vault secret not detected'
           }
-          className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-mono border ${
+          className={`hidden 2xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-mono border ${
             vaultSealed
               ? 'border-emerald-500/20 bg-emerald-500/10 text-emerald-700 dark:text-[#10B981]'
               : 'border-amber-500/20 bg-amber-500/10 text-amber-700 dark:text-[#F59E0B]'
@@ -176,7 +219,6 @@ export default function StudioHeader({
           {vaultSealed ? 'Vault Sealed • $0/mo' : 'Vault Pending'}
         </span>
 
-        {/* Theme Toggle */}
         <button
           type="button"
           onClick={toggleDarkMode}

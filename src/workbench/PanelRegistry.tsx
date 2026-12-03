@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Bot, Check, Copy, Layers, RotateCcw } from 'lucide-react';
 import AiConsolePanel from '@/components/AiConsolePanel';
+import ArenaPanel from '@/components/ArenaPanel';
 import CodeEditorPanel from '@/components/CodeEditorPanel';
 import FileTreePanel from '@/components/FileTreePanel';
 import FlightRecorderPanel from '@/components/FlightRecorderPanel';
@@ -104,6 +105,8 @@ export function renderRegisteredPanel(panelId: PanelId) {
       return <CodeEditorPanel />;
     case 'ai-console':
       return <AiConsolePanel />;
+    case 'arena-brief':
+      return <ArenaPanel />;
     case 'telemetry':
       return <TelemetryPanel />;
     case 'layout-json':

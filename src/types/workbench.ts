@@ -2,6 +2,7 @@ export type PanelId =
   | 'file-tree'
   | 'code-editor'
   | 'ai-console'
+  | 'arena-brief'
   | 'telemetry'
   | 'test-runner'
   | 'flight-recorder'

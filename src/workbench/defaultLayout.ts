@@ -23,6 +23,12 @@ export const PANEL_META: Record<PanelId, PanelMeta> = {
     badge: 'Live',
     stageReady: true,
   },
+  'arena-brief': {
+    id: 'arena-brief',
+    title: 'Arena Mission',
+    badge: 'Stage 4',
+    stageReady: true,
+  },
   telemetry: {
     id: 'telemetry',
     title: 'Telemetry',
@@ -59,12 +65,12 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'standard-studio',
     name: 'Standard Studio',
-    description: 'Explorer, Monaco Editor, Pyodide Tests, Flight Recorder, and AI Relay',
+    description: 'Explorer, Monaco Editor, Pyodide Tests, Flight Recorder, Arena Mission & AI Relay',
     root: {
       type: 'split',
       id: 'root-split',
       direction: 'horizontal',
-      sizes: [19, 51, 30],
+      sizes: [18, 50, 32],
       children: [
         {
           type: 'tabs',
@@ -95,8 +101,8 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
         {
           type: 'tabs',
           id: 'right-dock',
-          tabs: ['ai-console', 'digibot', 'layout-json'],
-          activeTab: 'ai-console',
+          tabs: ['arena-brief', 'ai-console', 'digibot', 'layout-json'],
+          activeTab: 'arena-brief',
         },
       ],
     },
@@ -104,7 +110,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'focus-editor',
     name: 'Focus Code',
-    description: 'Wide editor canvas with compact file explorer and quick test tab',
+    description: 'Wide editor canvas with compact file explorer and quick Arena/Test tabs',
     root: {
       type: 'split',
       id: 'focus-root',
@@ -120,7 +126,14 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
         {
           type: 'tabs',
           id: 'focus-main',
-          tabs: ['code-editor', 'test-runner', 'flight-recorder', 'ai-console', 'layout-json'],
+          tabs: [
+            'code-editor',
+            'arena-brief',
+            'test-runner',
+            'flight-recorder',
+            'ai-console',
+            'layout-json',
+          ],
           activeTab: 'code-editor',
         },
       ],
@@ -129,7 +142,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'ai-workbench',
     name: 'AI & Telemetry',
-    description: 'Side-by-side coding, open-weight relay, tests, and live JSON schema',
+    description: 'Side-by-side coding, Arena Mission, open-weight relay, tests, and live JSON schema',
     root: {
       type: 'split',
       id: 'ai-root',
@@ -165,8 +178,8 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
             {
               type: 'tabs',
               id: 'ai-top',
-              tabs: ['test-runner', 'ai-console', 'digibot'],
-              activeTab: 'test-runner',
+              tabs: ['arena-brief', 'test-runner', 'ai-console', 'digibot'],
+              activeTab: 'arena-brief',
             },
             {
               type: 'tabs',
@@ -202,7 +215,7 @@ export const INITIAL_VIRTUAL_FILES: Record<string, VirtualFile> = {
     language: 'python',
     dirty: false,
     updatedAt: NOW,
-    content: `"""OpenForge AI — Stage 3 Multi-File Python Workspace."""
+    content: `"""OpenForge AI — Stage 4 Multi-File Python Workspace."""
 
 from src.utils.validators import ensure_non_empty
 
@@ -283,11 +296,11 @@ def test_empty_input_raises() -> None:
     language: 'markdown',
     dirty: false,
     updatedAt: NOW,
-    content: `# OpenForge AI — Stage 3 In-Browser Python Studio
+    content: `# OpenForge AI — Stage 4 Arena Studio
 
 - **Pyodide WebAssembly Sandbox ($0 Compute):** Runs multi-folder Python files and automated Train/Hidden tests inside an isolated Web Worker.
-- **5-Second Kill Switch:** Terminates infinite loops cleanly via \`worker.terminate()\` and respawns a fresh worker automatically.
-- **Code Flight Recorder:** Scrub through every edit and test run, inspect inline diffs, and restore any prior snapshot in one click.
+- **Arena 1 (Bare-Metal):** Dynamic stub-only coding problems scored across Train, Hidden edge cases, safety, and efficiency.
+- **Arena 2 (Hallucination Lab):** Multi-folder AI bug hunts verified by an automated Pyodide Pre-Flight Gate before launch.
 `,
   },
 };
