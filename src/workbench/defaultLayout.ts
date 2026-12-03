@@ -59,6 +59,12 @@ export const PANEL_META: Record<PanelId, PanelMeta> = {
     badge: 'Live',
     stageReady: true,
   },
+  'integrity-ledger': {
+    id: 'integrity-ledger',
+    title: 'Integrity Ledger',
+    badge: 'HMAC',
+    stageReady: true,
+  },
 };
 
 export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
@@ -66,7 +72,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
     id: 'standard-studio',
     name: 'Standard Studio',
     description:
-      'Explorer, Monaco Editor, Pyodide Tests, Flight Recorder, Arena Mission, Digibot & AI Relay',
+      'Explorer, Monaco Editor, Pyodide Tests, Flight Recorder, Integrity Ledger, Arena Mission, Digibot & AI Relay',
     root: {
       type: 'split',
       id: 'root-split',
@@ -94,7 +100,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
             {
               type: 'tabs',
               id: 'bottom-dock',
-              tabs: ['test-runner', 'flight-recorder', 'telemetry'],
+              tabs: ['test-runner', 'flight-recorder', 'integrity-ledger', 'telemetry'],
               activeTab: 'test-runner',
             },
           ],
@@ -111,7 +117,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'focus-editor',
     name: 'Focus Code',
-    description: 'Wide editor canvas with compact file explorer and quick Arena/Digibot/Test tabs',
+    description: 'Wide editor canvas with compact file explorer and quick Arena/Ledger/Test tabs',
     root: {
       type: 'split',
       id: 'focus-root',
@@ -121,7 +127,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
         {
           type: 'tabs',
           id: 'focus-left',
-          tabs: ['file-tree', 'telemetry'],
+          tabs: ['file-tree', 'integrity-ledger', 'telemetry'],
           activeTab: 'file-tree',
         },
         {
@@ -145,7 +151,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
     id: 'ai-workbench',
     name: 'AI & Telemetry',
     description:
-      'Side-by-side coding, Arena Mission, Socratic Digibot, open-weight relay, tests, and live JSON schema',
+      'Side-by-side coding, Arena Mission, Socratic Digibot, Integrity Ledger, open-weight relay, and live JSON schema',
     root: {
       type: 'split',
       id: 'ai-root',
@@ -187,8 +193,8 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
             {
               type: 'tabs',
               id: 'ai-bottom',
-              tabs: ['flight-recorder', 'telemetry', 'layout-json'],
-              activeTab: 'flight-recorder',
+              tabs: ['integrity-ledger', 'flight-recorder', 'telemetry', 'layout-json'],
+              activeTab: 'integrity-ledger',
             },
           ],
         },
@@ -218,7 +224,7 @@ export const INITIAL_VIRTUAL_FILES: Record<string, VirtualFile> = {
     language: 'python',
     dirty: false,
     updatedAt: NOW,
-    content: `"""OpenForge AI — Stage 6 Socratic Python Studio."""
+    content: `"""OpenForge AI — Stage 7 Verified AI Engineering Studio."""
 
 from src.utils.validators import ensure_non_empty
 
@@ -299,11 +305,12 @@ def test_empty_input_raises() -> None:
     language: 'markdown',
     dirty: false,
     updatedAt: NOW,
-    content: `# OpenForge AI — Stage 6 Socratic Studio
+    content: `# OpenForge AI — Stage 7 Verified Engineering Studio
 
-- **Pyodide WebAssembly Sandbox ($0 Compute):** Runs multi-folder Python files and automated Train/Hidden tests inside an isolated Web Worker with a 5s kill switch.
-- **Arenas 1–3:** Bare-Metal Coding, Multi-Folder Hallucination Labs (Pre-Flight Gate verified), and Guardrails Engineering Labs.
-- **Digibot Socratic Tutor & Zero-GPU Video Studio:** Reads live Telemetry to map your Cognitive Weakness Graph, guide you without spoilers, and export 100% client-side .webm coaching briefs.
+- **Pyodide WebAssembly Sandbox ($0 Compute):** Multi-folder Python execution with a 5-second infinite-loop kill switch.
+- **Arenas 1–3:** Bare-Metal Coding, Pre-Flight Verified Hallucination Labs, and Guardrails Engineering Labs.
+- **Digibot Socratic Tutor & Zero-GPU Video Studio:** Cognitive Weakness Graph + client-side .webm coaching export.
+- **Signed Integrity Ledger & Cloud Sync:** Tamper-evident HMAC-SHA256 receipts sealed by the server vault with optional $0 Supabase Free Tier sync.
 `,
   },
 };

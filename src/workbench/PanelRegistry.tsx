@@ -6,6 +6,7 @@ import CodeEditorPanel from '@/components/CodeEditorPanel';
 import DigibotPanel from '@/components/DigibotPanel';
 import FileTreePanel from '@/components/FileTreePanel';
 import FlightRecorderPanel from '@/components/FlightRecorderPanel';
+import IntegrityLedgerPanel from '@/components/IntegrityLedgerPanel';
 import TelemetryPanel from '@/components/TelemetryPanel';
 import TestRunnerPanel from '@/components/TestRunnerPanel';
 import { useWorkspace } from '@/context/WorkspaceContext';
@@ -94,5 +95,7 @@ export function renderRegisteredPanel(panelId: PanelId) {
       return <FlightRecorderPanel />;
     case 'digibot':
       return <DigibotPanel />;
+    case 'integrity-ledger':
+      return <IntegrityLedgerPanel />;
   }
 }

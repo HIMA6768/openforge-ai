@@ -66,7 +66,7 @@ export default function StudioHeader({
           </div>
           <span className="font-semibold tracking-tight text-sm">OpenForge AI</span>
           <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono bg-sky-500/10 text-sky-600 dark:text-[#0EA5E9] border border-sky-500/20">
-            Stage 6 • DPI
+            Stage 7 • DPI
           </span>
         </div>
 

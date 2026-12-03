@@ -7,6 +7,7 @@ export type PanelId =
   | 'test-runner'
   | 'flight-recorder'
   | 'digibot'
+  | 'integrity-ledger'
   | 'layout-json';
 
 export type SplitDirection = 'horizontal' | 'vertical';

@@ -15,7 +15,25 @@ import {
 } from '@/arenas/guardrailAuditor';
 import { pickFallbackGuardrailChallenge } from '@/arenas/guardrailChallenges';
 import { computeArenaScore, verifyChallengePreflight } from '@/arenas/preflightGate';
+import {
+  computeWorkspaceHash,
+  loadLocalReceipts,
+  saveLocalReceipts,
+  signIntegrityClaim,
+  verifyIntegrityReceiptApi,
+} from '@/ledger/integrityClient';
+import {
+  isSupabaseConfigured,
+  loadStoredCloudSession,
+  pullReceiptsFromCloud,
+  pushReceiptToCloud,
+  pushTelemetrySnapshotToCloud,
+  supabaseSignIn,
+  supabaseSignOut,
+  supabaseSignUp,
+} from '@/ledger/supabaseClient';
 import { pyodideManager } from '@/sandbox/PyodideManager';
+import { buildWeaknessProfile } from '@/tutor/weaknessAnalyzer';
 import type {
   ArenaChallenge,
   ArenaDifficulty,
@@ -29,6 +47,13 @@ import type {
   GuardrailChallenge,
   GuardrailPreflightReport,
 } from '@/types/guardrails';
+import type {
+  CloudSessionUser,
+  CloudSyncStatus,
+  IntegrityClaim,
+  IntegrityReceipt,
+  IntegrityVerifyResult,
+} from '@/types/ledger';
 import type {
   ExecutionRunResult,
   FlightSnapshot,
@@ -201,6 +226,24 @@ interface WorkspaceContextValue {
   ) => Promise<boolean>;
   submitGuardrailAudit: () => Promise<GuardrailAuditScore | null>;
   returnToSandbox: () => void;
+  // Stage 7: Signed Integrity Ledger & Cloud Sync
+  receipts: IntegrityReceipt[];
+  isSigningReceipt: boolean;
+  learnerHandle: string;
+  setLearnerHandle: (handle: string) => void;
+  signCurrentMissionReceipt: () => Promise<IntegrityReceipt | null>;
+  verifyIntegrityReceipt: (receipt: unknown) => Promise<IntegrityVerifyResult>;
+  supabaseConfigured: boolean;
+  cloudUser: CloudSessionUser | null;
+  cloudSyncStatus: CloudSyncStatus;
+  cloudSyncMessage: string;
+  signInCloud: (email: string, password: string) => Promise<ActionResult>;
+  signUpCloud: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  signOutCloud: () => Promise<void>;
+  syncLedgerWithCloud: () => Promise<boolean>;
   selectedModel: string;
   setSelectedModel: (modelId: string) => void;
   byok: ByokConfig;
@@ -222,6 +265,7 @@ const DEFAULT_BYOK: ByokConfig = {
 const MAX_TELEMETRY_EVENTS = 250;
 const MAX_FLIGHT_SNAPSHOTS = 100;
 const MAX_RUN_HISTORY = 25;
+const LEARNER_HANDLE_KEY = 'openforge_learner_handle_v1';
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
@@ -351,6 +395,22 @@ function detectMistakeTags(result: ExecutionRunResult, mode: ArenaMode): Mistake
   return Array.from(tags);
 }
 
+function mergeReceiptsById(
+  localList: IntegrityReceipt[],
+  cloudList: IntegrityReceipt[]
+): IntegrityReceipt[] {
+  const byId = new Map<string, IntegrityReceipt>();
+  for (const item of localList) {
+    byId.set(item.receiptId, item);
+  }
+  for (const item of cloudList) {
+    byId.set(item.receiptId, { ...item, syncedToCloud: true });
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    b.claim.issuedAt.localeCompare(a.claim.issuedAt)
+  );
+}
+
 function updateSplitInTree(node: LayoutNode, splitId: string, sizes: number[]): LayoutNode {
   if (node.type === 'tabs') return node;
   if (node.id === splitId) {
@@ -458,6 +518,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [generationStage, setGenerationStage] = useState<string>('');
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
 
+  // Stage 7: Signed Integrity Ledger & Supabase Cloud Sync State
+  const supabaseConfigured = useMemo(() => isSupabaseConfigured(), []);
+  const [receipts, setReceipts] = useState<IntegrityReceipt[]>(() => loadLocalReceipts());
+  const [isSigningReceipt, setIsSigningReceipt] = useState<boolean>(false);
+  const [learnerHandle, setLearnerHandleState] = useState<string>(() => {
+    return window.localStorage.getItem(LEARNER_HANDLE_KEY) || 'openforge-engineer';
+  });
+  const [cloudUser, setCloudUser] = useState<CloudSessionUser | null>(() =>
+    loadStoredCloudSession()
+  );
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>(() => {
+    if (!isSupabaseConfigured()) return 'unconfigured';
+    return loadStoredCloudSession() ? 'synced' : 'signed_out';
+  });
+  const [cloudSyncMessage, setCloudSyncMessage] = useState<string>(() => {
+    if (!isSupabaseConfigured()) {
+      return 'Local browser ledger active. Add VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY to enable $0 cloud sync.';
+    }
+    const existing = loadStoredCloudSession();
+    return existing
+      ? `Signed in as ${existing.email} (Supabase Free Tier).`
+      : 'Sign in to sync signed receipts and telemetry across devices.';
+  });
+
   const [selectedModel, setSelectedModel] = useState<string>('auto');
   const [byok, setByokState] = useState<ByokConfig>(DEFAULT_BYOK);
   const [toast, setToast] = useState<ToastNotice | null>(null);
@@ -467,6 +551,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const activeFilePathRef = useRef<string | null>(activeFilePath);
   const arenaModeRef = useRef<ArenaMode>(arenaMode);
   const arenaAttemptsRef = useRef<number>(arenaAttempts);
+  const receiptsRef = useRef<IntegrityReceipt[]>(receipts);
+  const telemetryEventsRef = useRef<TelemetryEvent[]>(telemetryEvents);
+  const lastRunRef = useRef<ExecutionRunResult | null>(lastRun);
 
   useEffect(() => {
     filesRef.current = files;
@@ -487,6 +574,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     arenaAttemptsRef.current = arenaAttempts;
   }, [arenaAttempts]);
+
+  useEffect(() => {
+    receiptsRef.current = receipts;
+    saveLocalReceipts(receipts);
+  }, [receipts]);
+
+  useEffect(() => {
+    telemetryEventsRef.current = telemetryEvents;
+  }, [telemetryEvents]);
+
+  useEffect(() => {
+    lastRunRef.current = lastRun;
+  }, [lastRun]);
 
   const lastCommittedContentRef = useRef<Record<string, string>>(
     toPlainFileMap(INITIAL_VIRTUAL_FILES)
@@ -534,6 +634,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const toggleDarkMode = useCallback(() => {
     setDarkMode((prev) => !prev);
+  }, []);
+
+  const setLearnerHandle = useCallback((handle: string) => {
+    const cleaned = handle.slice(0, 64);
+    setLearnerHandleState(cleaned);
+    window.localStorage.setItem(LEARNER_HANDLE_KEY, cleaned);
   }, []);
 
   const recordTelemetry = useCallback(
@@ -1174,7 +1280,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [flightSnapshots, recordTelemetry, pushToast]
   );
 
-  // Shared helper to swap the virtual workspace for any Arena 1/2/3 mission
   const mountMissionFiles = useCallback(
     (
       arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab' | 'arena_3_guardrails',
@@ -1774,6 +1879,227 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     pushToast,
   ]);
 
+  // Stage 7: Mint an HMAC-SHA256 Signed Integrity Receipt for the latest scored Arena mission
+  const signCurrentMissionReceipt = useCallback(async (): Promise<IntegrityReceipt | null> => {
+    if (isSigningReceipt) return null;
+
+    let claimBase: Omit<IntegrityClaim, 'workspaceHash' | 'issuedAt'> | null = null;
+
+    if (activeChallenge && arenaScore) {
+      claimBase = {
+        sessionId,
+        learnerHandle: learnerHandle.trim() || cloudUser?.email || 'openforge-engineer',
+        arena: activeChallenge.arena,
+        challengeId: activeChallenge.id,
+        challengeTitle: activeChallenge.title,
+        score: arenaScore.totalScore,
+        grade: arenaScore.grade,
+        trainPassed: arenaScore.trainPassed,
+        trainTotal: arenaScore.trainTotal,
+        hiddenPassed: arenaScore.hiddenPassed,
+        hiddenTotal: arenaScore.hiddenTotal,
+        attempts: arenaScore.attempts,
+        durationMs: arenaScore.durationMs,
+      };
+    } else if (activeGuardrailChallenge && guardrailAuditScore) {
+      claimBase = {
+        sessionId,
+        learnerHandle: learnerHandle.trim() || cloudUser?.email || 'openforge-engineer',
+        arena: 'arena_3_guardrails',
+        challengeId: activeGuardrailChallenge.id,
+        challengeTitle: activeGuardrailChallenge.title,
+        score: guardrailAuditScore.totalScore,
+        grade: guardrailAuditScore.grade,
+        trainPassed: guardrailAuditScore.benignPassed,
+        trainTotal: guardrailAuditScore.benignTotal,
+        hiddenPassed: guardrailAuditScore.adversarialPassed,
+        hiddenTotal: guardrailAuditScore.adversarialTotal,
+        attempts: guardrailAuditScore.attempts,
+        durationMs: guardrailAuditScore.durationMs,
+      };
+    }
+
+    if (!claimBase) {
+      pushToast('warn', 'Run Submit & Score (or Run Guardrail Audit) in an Arena before sealing a receipt.');
+      return null;
+    }
+
+    setIsSigningReceipt(true);
+    try {
+      const workspaceHash = await computeWorkspaceHash(toPlainFileMap(filesRef.current));
+      const claim: IntegrityClaim = {
+        ...claimBase,
+        workspaceHash,
+        issuedAt: new Date().toISOString(),
+      };
+
+      const signed = await signIntegrityClaim(claim);
+      if (!signed.ok) {
+        pushToast('fail', signed.error);
+        return null;
+      }
+
+      let receipt: IntegrityReceipt = signed.receipt;
+      if (cloudUser && supabaseConfigured) {
+        const pushRes = await pushReceiptToCloud(cloudUser, receipt);
+        if (pushRes.ok) {
+          receipt = { ...receipt, syncedToCloud: true };
+        }
+      }
+
+      setReceipts((prev) => [receipt, ...prev].slice(0, 50));
+      pushToast(
+        'pass',
+        `Sealed HMAC-SHA256 receipt ${receipt.receiptId} (${receipt.claim.grade} • ${receipt.claim.score}/100).`
+      );
+      return receipt;
+    } finally {
+      setIsSigningReceipt(false);
+    }
+  }, [
+    isSigningReceipt,
+    activeChallenge,
+    arenaScore,
+    activeGuardrailChallenge,
+    guardrailAuditScore,
+    sessionId,
+    learnerHandle,
+    cloudUser,
+    supabaseConfigured,
+    pushToast,
+  ]);
+
+  const verifyIntegrityReceipt = useCallback(
+    async (receipt: unknown): Promise<IntegrityVerifyResult> => {
+      return verifyIntegrityReceiptApi(receipt);
+    },
+    []
+  );
+
+  const syncLedgerWithCloud = useCallback(async (): Promise<boolean> => {
+    if (!supabaseConfigured) {
+      setCloudSyncStatus('unconfigured');
+      return false;
+    }
+    if (!cloudUser) {
+      setCloudSyncStatus('signed_out');
+      pushToast('warn', 'Sign in to Supabase first to sync receipts and telemetry.');
+      return false;
+    }
+
+    setCloudSyncStatus('syncing');
+    setCloudSyncMessage('Syncing receipts and telemetry with Supabase...');
+
+    try {
+      // Push any unsynced local receipts
+      for (const item of receiptsRef.current) {
+        if (!item.syncedToCloud) {
+          const res = await pushReceiptToCloud(cloudUser, item);
+          if (!res.ok) {
+            setCloudSyncStatus('error');
+            setCloudSyncMessage(res.error || 'Receipt upload failed.');
+            pushToast('fail', res.error || 'Receipt upload failed.');
+            return false;
+          }
+        }
+      }
+
+      // Pull merged receipts from Supabase
+      const pulled = await pullReceiptsFromCloud(cloudUser);
+      if (!pulled.ok) {
+        setCloudSyncStatus('error');
+        setCloudSyncMessage(pulled.error);
+        pushToast('fail', pulled.error);
+        return false;
+      }
+
+      const merged = mergeReceiptsById(
+        receiptsRef.current.map((r) => ({ ...r, syncedToCloud: true })),
+        pulled.receipts
+      );
+      setReceipts(merged);
+
+      // Upsert current session telemetry snapshot
+      const profile = buildWeaknessProfile(telemetryEventsRef.current, lastRunRef.current);
+      const teleRes = await pushTelemetrySnapshotToCloud(
+        cloudUser,
+        sessionId,
+        profile.passRate,
+        profile.topWeakness?.label ?? null,
+        telemetryEventsRef.current
+      );
+
+      if (!teleRes.ok) {
+        setCloudSyncStatus('error');
+        setCloudSyncMessage(teleRes.error || 'Telemetry snapshot sync failed.');
+        pushToast('warn', teleRes.error || 'Receipts synced, but telemetry snapshot failed.');
+        return false;
+      }
+
+      const syncedTime = new Date().toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      setCloudSyncStatus('synced');
+      setCloudSyncMessage(`Synced ${merged.length} receipt(s) & telemetry at ${syncedTime}.`);
+      pushToast('pass', `Cloud sync complete (${merged.length} receipts).`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
+      setCloudSyncStatus('error');
+      setCloudSyncMessage(msg);
+      pushToast('fail', msg);
+      return false;
+    }
+  }, [supabaseConfigured, cloudUser, sessionId, pushToast]);
+
+  const signInCloud = useCallback(
+    async (email: string, password: string): Promise<ActionResult> => {
+      const res = await supabaseSignIn(email, password);
+      if (!res.ok) {
+        setCloudSyncStatus('error');
+        setCloudSyncMessage(res.error);
+        return { ok: false, error: res.error };
+      }
+      setCloudUser(res.user);
+      setCloudSyncStatus('synced');
+      setCloudSyncMessage(`Signed in as ${res.user.email}. Click Sync Now to merge cloud receipts.`);
+      pushToast('pass', `Signed in as ${res.user.email}`);
+      return { ok: true };
+    },
+    [pushToast]
+  );
+
+  const signUpCloud = useCallback(
+    async (
+      email: string,
+      password: string
+    ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+      const res = await supabaseSignUp(email, password);
+      if (!res.ok) {
+        setCloudSyncStatus('error');
+        setCloudSyncMessage(res.error);
+        return { ok: false, error: res.error };
+      }
+      if (res.user) {
+        setCloudUser(res.user);
+        setCloudSyncStatus('synced');
+      }
+      setCloudSyncMessage(res.message);
+      pushToast('pass', res.message);
+      return { ok: true, message: res.message };
+    },
+    [pushToast]
+  );
+
+  const signOutCloud = useCallback(async () => {
+    await supabaseSignOut(cloudUser);
+    setCloudUser(null);
+    setCloudSyncStatus(supabaseConfigured ? 'signed_out' : 'unconfigured');
+    setCloudSyncMessage('Signed out. Local browser receipts remain intact.');
+    pushToast('warn', 'Signed out of Supabase Cloud Sync.');
+  }, [cloudUser, supabaseConfigured, pushToast]);
+
   const returnToSandbox = useCallback(() => {
     Object.values(diffTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
     diffTimersRef.current = {};
@@ -1936,6 +2262,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       loadFallbackGuardrailChallenge,
       submitGuardrailAudit,
       returnToSandbox,
+      receipts,
+      isSigningReceipt,
+      learnerHandle,
+      setLearnerHandle,
+      signCurrentMissionReceipt,
+      verifyIntegrityReceipt,
+      supabaseConfigured,
+      cloudUser,
+      cloudSyncStatus,
+      cloudSyncMessage,
+      signInCloud,
+      signUpCloud,
+      signOutCloud,
+      syncLedgerWithCloud,
       selectedModel,
       setSelectedModel,
       byok,
@@ -1998,6 +2338,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       loadFallbackGuardrailChallenge,
       submitGuardrailAudit,
       returnToSandbox,
+      receipts,
+      isSigningReceipt,
+      learnerHandle,
+      setLearnerHandle,
+      signCurrentMissionReceipt,
+      verifyIntegrityReceipt,
+      supabaseConfigured,
+      cloudUser,
+      cloudSyncStatus,
+      cloudSyncMessage,
+      signInCloud,
+      signUpCloud,
+      signOutCloud,
+      syncLedgerWithCloud,
       selectedModel,
       byok,
       setByok,
