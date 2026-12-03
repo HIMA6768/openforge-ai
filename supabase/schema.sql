@@ -67,3 +67,8 @@ create policy "Users update own telemetry snapshots"
   for update
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+grant usage on schema public to authenticated;
+
+grant select, insert on table public.openforge_receipts to authenticated;
+grant select, insert, update on table public.openforge_telemetry_snapshots to authenticated;
