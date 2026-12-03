@@ -26,7 +26,7 @@ export const PANEL_META: Record<PanelId, PanelMeta> = {
   'arena-brief': {
     id: 'arena-brief',
     title: 'Arena Mission',
-    badge: 'Stage 4',
+    badge: 'Arenas 1-3',
     stageReady: true,
   },
   telemetry: {
@@ -56,8 +56,8 @@ export const PANEL_META: Record<PanelId, PanelMeta> = {
   digibot: {
     id: 'digibot',
     title: 'Digibot Tutor',
-    badge: 'Stage 6',
-    stageReady: false,
+    badge: 'Live',
+    stageReady: true,
   },
 };
 
@@ -65,7 +65,8 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'standard-studio',
     name: 'Standard Studio',
-    description: 'Explorer, Monaco Editor, Pyodide Tests, Flight Recorder, Arena Mission & AI Relay',
+    description:
+      'Explorer, Monaco Editor, Pyodide Tests, Flight Recorder, Arena Mission, Digibot & AI Relay',
     root: {
       type: 'split',
       id: 'root-split',
@@ -101,7 +102,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
         {
           type: 'tabs',
           id: 'right-dock',
-          tabs: ['arena-brief', 'ai-console', 'digibot', 'layout-json'],
+          tabs: ['arena-brief', 'digibot', 'ai-console', 'layout-json'],
           activeTab: 'arena-brief',
         },
       ],
@@ -110,7 +111,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'focus-editor',
     name: 'Focus Code',
-    description: 'Wide editor canvas with compact file explorer and quick Arena/Test tabs',
+    description: 'Wide editor canvas with compact file explorer and quick Arena/Digibot/Test tabs',
     root: {
       type: 'split',
       id: 'focus-root',
@@ -129,6 +130,7 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
           tabs: [
             'code-editor',
             'arena-brief',
+            'digibot',
             'test-runner',
             'flight-recorder',
             'ai-console',
@@ -142,7 +144,8 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
   {
     id: 'ai-workbench',
     name: 'AI & Telemetry',
-    description: 'Side-by-side coding, Arena Mission, open-weight relay, tests, and live JSON schema',
+    description:
+      'Side-by-side coding, Arena Mission, Socratic Digibot, open-weight relay, tests, and live JSON schema',
     root: {
       type: 'split',
       id: 'ai-root',
@@ -178,8 +181,8 @@ export const LAYOUT_PRESETS: WorkspaceLayoutPreset[] = [
             {
               type: 'tabs',
               id: 'ai-top',
-              tabs: ['arena-brief', 'test-runner', 'ai-console', 'digibot'],
-              activeTab: 'arena-brief',
+              tabs: ['digibot', 'arena-brief', 'test-runner', 'ai-console'],
+              activeTab: 'digibot',
             },
             {
               type: 'tabs',
@@ -215,7 +218,7 @@ export const INITIAL_VIRTUAL_FILES: Record<string, VirtualFile> = {
     language: 'python',
     dirty: false,
     updatedAt: NOW,
-    content: `"""OpenForge AI — Stage 4 Multi-File Python Workspace."""
+    content: `"""OpenForge AI — Stage 6 Socratic Python Studio."""
 
 from src.utils.validators import ensure_non_empty
 
@@ -296,11 +299,11 @@ def test_empty_input_raises() -> None:
     language: 'markdown',
     dirty: false,
     updatedAt: NOW,
-    content: `# OpenForge AI — Stage 4 Arena Studio
+    content: `# OpenForge AI — Stage 6 Socratic Studio
 
-- **Pyodide WebAssembly Sandbox ($0 Compute):** Runs multi-folder Python files and automated Train/Hidden tests inside an isolated Web Worker.
-- **Arena 1 (Bare-Metal):** Dynamic stub-only coding problems scored across Train, Hidden edge cases, safety, and efficiency.
-- **Arena 2 (Hallucination Lab):** Multi-folder AI bug hunts verified by an automated Pyodide Pre-Flight Gate before launch.
+- **Pyodide WebAssembly Sandbox ($0 Compute):** Runs multi-folder Python files and automated Train/Hidden tests inside an isolated Web Worker with a 5s kill switch.
+- **Arenas 1–3:** Bare-Metal Coding, Multi-Folder Hallucination Labs (Pre-Flight Gate verified), and Guardrails Engineering Labs.
+- **Digibot Socratic Tutor & Zero-GPU Video Studio:** Reads live Telemetry to map your Cognitive Weakness Graph, guide you without spoilers, and export 100% client-side .webm coaching briefs.
 `,
   },
 };

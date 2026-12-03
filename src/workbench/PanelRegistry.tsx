@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Bot, Check, Copy, Layers, RotateCcw } from 'lucide-react';
+import { Check, Copy, RotateCcw } from 'lucide-react';
 import AiConsolePanel from '@/components/AiConsolePanel';
 import ArenaPanel from '@/components/ArenaPanel';
 import CodeEditorPanel from '@/components/CodeEditorPanel';
+import DigibotPanel from '@/components/DigibotPanel';
 import FileTreePanel from '@/components/FileTreePanel';
 import FlightRecorderPanel from '@/components/FlightRecorderPanel';
 import TelemetryPanel from '@/components/TelemetryPanel';
@@ -73,30 +74,6 @@ function LayoutJsonInspectorPanel() {
   );
 }
 
-function DigibotUpcomingSlot() {
-  return (
-    <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-2.5 bg-slate-50/40 dark:bg-[#0B1120]/40">
-      <div className="h-9 w-9 rounded-xl border border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#111827] flex items-center justify-center text-[#0EA5E9]">
-        <Bot className="h-4 w-4" />
-      </div>
-      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono uppercase bg-sky-500/10 text-sky-600 dark:text-[#0EA5E9] border border-sky-500/20">
-        Snap-In Dock • Activates in Stage 6
-      </span>
-      <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-        Socratic Digibot Tutor
-      </h3>
-      <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm leading-relaxed">
-        Reads live file diffs and test failures to guide why bugs occur without spoiling answers,
-        paired with the Zero-GPU Weakness Video Studio.
-      </p>
-      <div className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-400 pt-1">
-        <Layers className="h-3.5 w-3.5" />
-        Registered in PanelRegistry.tsx (zero layout rewrite)
-      </div>
-    </div>
-  );
-}
-
 export function renderRegisteredPanel(panelId: PanelId) {
   switch (panelId) {
     case 'file-tree':
@@ -116,6 +93,6 @@ export function renderRegisteredPanel(panelId: PanelId) {
     case 'flight-recorder':
       return <FlightRecorderPanel />;
     case 'digibot':
-      return <DigibotUpcomingSlot />;
+      return <DigibotPanel />;
   }
 }
