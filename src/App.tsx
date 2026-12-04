@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, X } from 'lucide-react';
 import ByokModal from '@/components/ByokModal';
 import FirstVisitGuide, { FIRST_VISIT_GUIDE_KEY } from '@/components/FirstVisitGuide';
+import InteractiveTour, { STUDIO_TOUR_SEEN_KEY } from '@/components/InteractiveTour';
 import LandingPage from '@/components/LandingPage';
 import StudioHeader from '@/components/StudioHeader';
 import { WorkspaceProvider, useWorkspace } from '@/context/WorkspaceContext';
@@ -49,7 +50,9 @@ function StudioShell() {
   const [vaultSealed, setVaultSealed] = useState<boolean>(false);
   const [byokModalOpen, setByokModalOpen] = useState<boolean>(false);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
+  const [tourOpen, setTourOpen] = useState<boolean>(false);
 
+  // First-visit guide on landing page
   useEffect(() => {
     try {
       if (!window.localStorage.getItem(FIRST_VISIT_GUIDE_KEY)) {
@@ -59,6 +62,19 @@ function StudioShell() {
       // Ignore storage errors
     }
   }, []);
+
+  // First-visit spotlight tour upon entering Studio
+  useEffect(() => {
+    if (showLanding || guideOpen) return;
+    try {
+      if (!window.localStorage.getItem(STUDIO_TOUR_SEEN_KEY)) {
+        const timer = window.setTimeout(() => setTourOpen(true), 450);
+        return () => window.clearTimeout(timer);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [showLanding, guideOpen]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -89,14 +105,12 @@ function StudioShell() {
     void loadModels();
   }, [loadModels]);
 
-  // Global Ctrl+Enter / Cmd+Enter runs Python tests (including while typing in Monaco Editor),
-  // while leaving regular <textarea> inputs like the AI Relay prompt unaffected.
   useEffect(() => {
     if (showLanding) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
-      if (byokModalOpen || guideOpen) return;
+      if (byokModalOpen || guideOpen || tourOpen) return;
 
       const target = event.target;
       const isRegularTextarea =
@@ -112,7 +126,7 @@ function StudioShell() {
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [showLanding, byokModalOpen, guideOpen, isRunningCode, runTests]);
+  }, [showLanding, byokModalOpen, guideOpen, tourOpen, isRunningCode, runTests]);
 
   const handleLaunchStudio = (targetMode?: ArenaMode) => {
     if (targetMode) {
@@ -123,6 +137,7 @@ function StudioShell() {
   };
 
   const handleReturnHome = () => {
+    setTourOpen(false);
     window.history.replaceState(null, '', window.location.pathname);
     setShowLanding(true);
   };
@@ -142,9 +157,13 @@ function StudioShell() {
             vaultSealed={vaultSealed}
             onOpenByok={() => setByokModalOpen(true)}
             onReturnHome={handleReturnHome}
+            onStartTour={() => setTourOpen(true)}
           />
 
-          <main className="flex-1 min-h-0 p-2 sm:p-2.5 overflow-hidden">
+          <main
+            data-tour="studio-workspace"
+            className="flex-1 min-h-0 p-2 sm:p-2.5 overflow-hidden"
+          >
             <JsonLayoutRenderer
               layout={layout}
               maximizedPanel={maximizedPanel}
@@ -156,6 +175,8 @@ function StudioShell() {
           </main>
 
           <ByokModal open={byokModalOpen} onClose={() => setByokModalOpen(false)} />
+
+          <InteractiveTour open={tourOpen} onClose={() => setTourOpen(false)} />
 
           <button
             type="button"

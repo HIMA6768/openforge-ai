@@ -1,4 +1,5 @@
 import {
+  Compass,
   KeyRound,
   LayoutGrid,
   Moon,
@@ -18,6 +19,7 @@ interface StudioHeaderProps {
   vaultSealed: boolean;
   onOpenByok: () => void;
   onReturnHome: () => void;
+  onStartTour: () => void;
 }
 
 export default function StudioHeader({
@@ -26,6 +28,7 @@ export default function StudioHeader({
   vaultSealed,
   onOpenByok,
   onReturnHome,
+  onStartTour,
 }: StudioHeaderProps) {
   const {
     darkMode,
@@ -45,7 +48,7 @@ export default function StudioHeader({
 
   return (
     <header className="h-12 px-3 border-b border-amber-900/15 dark:border-[#1E293B] bg-[#FAF6EE]/95 dark:bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0 select-none">
-      {/* Left: Nikash Tarka (নিকাশ তর্ক) Emblem & Home Trigger */}
+      {/* Left: Nikash Tarka Emblem & Layout Switcher */}
       <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
@@ -66,8 +69,10 @@ export default function StudioHeader({
           </div>
         </button>
 
-        {/* Layout Preset Switcher */}
-        <div className="hidden lg:flex items-center gap-1.5 pl-2 border-l border-amber-900/15 dark:border-[#1E293B]">
+        <div
+          data-tour="studio-layout"
+          className="hidden lg:flex items-center gap-1.5 pl-2 border-l border-amber-900/15 dark:border-[#1E293B]"
+        >
           <LayoutGrid className="h-3.5 w-3.5 text-[#D94E2A] dark:text-[#F59E0B]" />
           <select
             aria-label="Workspace layout preset"
@@ -85,7 +90,7 @@ export default function StudioHeader({
       </div>
 
       {/* Center: Run Tests / Kill Switch */}
-      <div className="flex items-center gap-1.5">
+      <div data-tour="studio-run" className="flex items-center gap-1.5">
         {isRunningCode ? (
           <button
             type="button"
@@ -112,9 +117,21 @@ export default function StudioHeader({
         )}
       </div>
 
-      {/* Right: Model Selector, BYOK, Vault Status & Theme Toggle */}
+      {/* Right: Tour Trigger, Model Selector, BYOK, Vault Status & Theme Toggle */}
       <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          data-tour="studio-tour-btn"
+          onClick={onStartTour}
+          title="Start interactive spotlight tour"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono border border-[#0D9488]/35 bg-teal-500/10 text-teal-800 dark:text-[#14B8A6] hover:bg-teal-500/20 transition-colors"
+        >
+          <Compass className="h-3 w-3" />
+          <span className="hidden sm:inline">Tour</span>
+        </button>
+
         <select
+          data-tour="studio-model"
           aria-label="Select AI model"
           value={selectedModel}
           disabled={modelsLoading || isByokActive}
@@ -130,6 +147,7 @@ export default function StudioHeader({
 
         <button
           type="button"
+          data-tour="studio-byok"
           onClick={onOpenByok}
           title="Configure session-only Bring Your Own Key"
           className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors ${
@@ -143,6 +161,7 @@ export default function StudioHeader({
         </button>
 
         <span
+          data-tour="studio-vault"
           title={
             vaultSealed
               ? 'Server-side Trust Pool secrets are active'
