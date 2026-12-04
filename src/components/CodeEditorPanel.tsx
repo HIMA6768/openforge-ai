@@ -4,6 +4,8 @@ import * as monaco from 'monaco-editor';
 import editorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 import { Check, Code2, Copy, FileCode2, FilePlus, Sparkles } from 'lucide-react';
 import { useWorkspace } from '@/context/WorkspaceContext';
+import { isLockedTestPath } from '@/arenas/testVault';
+
 
 const globalScope = self as unknown as {
   MonacoEnvironment?: {
@@ -56,7 +58,10 @@ const handleBeforeMount: BeforeMount = (monacoInstance) => {
 };
 
 export default function CodeEditorPanel() {
-  const { darkMode, activeFile, updateFileContent, createFile, pushToast } = useWorkspace();
+  const { darkMode, activeFile, updateFileContent, createFile, pushToast, arenaMode } = useWorkspace();
+  const isReadOnlyTest = Boolean(
+    arenaMode !== 'studio' && activeFile && isLockedTestPath(activeFile.path)
+  );
   const [copied, setCopied] = useState<boolean>(false);
   const [monacoMounted, setMonacoMounted] = useState<boolean>(false);
   const [useFallbackEditor, setUseFallbackEditor] = useState<boolean>(false);
@@ -187,60 +192,79 @@ export default function CodeEditorPanel() {
       </div>
 
       {/* Code Canvas (Locally Bundled Monaco + Fallback Editor) */}
-      <div className="flex-1 min-h-0 relative">
-        {useFallbackEditor ? (
-          <textarea
-            aria-label={`Code editor for ${activeFile.path}`}
-            spellCheck={false}
-            value={activeFile.content}
-            onChange={(e) => updateFileContent(activeFile.path, e.target.value)}
-            className="inputarea h-full w-full resize-none border-0 bg-white dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 font-mono text-[13px] leading-5 p-3 focus:outline-none"
-          />
-        ) : (
-          <Editor
-            height="100%"
-            path={activeFile.path}
-            language={activeFile.language}
-            value={activeFile.content}
-            theme={darkMode ? 'openforge-dark' : 'openforge-light'}
-            beforeMount={handleBeforeMount}
-            onMount={handleMount}
-            onChange={(nextValue) => {
-              if (typeof nextValue === 'string') {
-                updateFileContent(activeFile.path, nextValue);
-              }
-            }}
-            loading={
-              <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 bg-white dark:bg-[#0B1120] text-xs font-mono text-slate-400">
-                <Sparkles className="h-5 w-5 text-[#0EA5E9] animate-pulse" />
-                <span>Loading Monaco Studio Editor...</span>
-                <button
-                  type="button"
-                  onClick={() => setUseFallbackEditor(true)}
-                  className="px-2.5 py-1 rounded border border-slate-300 dark:border-[#1E293B] text-[11px] text-slate-500 dark:text-slate-300 hover:border-[#0EA5E9] hover:text-[#0EA5E9] transition-colors"
-                >
-                  Open Instant Plain Editor
-                </button>
-              </div>
-            }
-            options={{
-              fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace",
-              fontSize: 13,
-              lineHeight: 20,
-              fontLigatures: false,
-              minimap: { enabled: false },
-              scrollBeyondLastLine: false,
-              automaticLayout: true,
-              tabSize: 4,
-              insertSpaces: true,
-              wordWrap: 'on',
-              padding: { top: 12, bottom: 12 },
-              smoothScrolling: true,
-              cursorBlinking: 'smooth',
-              renderLineHighlight: 'line',
-            }}
-          />
+      <div className="flex-1 min-h-0 relative flex flex-col">
+        {isReadOnlyTest && (
+          <div className="px-3 py-1 border-b border-amber-500/25 bg-amber-500/10 flex items-center justify-between gap-2 text-[11px] font-mono text-amber-800 dark:text-[#F59E0B] shrink-0">
+            <span>
+              Locked: <strong>{activeFile.path}</strong> is a Read-Only Sample Test during Arena missions.
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px]">
+              SHA-256 Guarded
+            </span>
+          </div>
         )}
+
+        <div className="flex-1 min-h-0 relative">
+          {useFallbackEditor ? (
+            <textarea
+              aria-label={`Code editor for ${activeFile.path}`}
+              spellCheck={false}
+              readOnly={isReadOnlyTest}
+              value={activeFile.content}
+              onChange={(e) => {
+                if (!isReadOnlyTest) {
+                  updateFileContent(activeFile.path, e.target.value);
+                }
+              }}
+              className="inputarea h-full w-full resize-none border-0 bg-white dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 font-mono text-[13px] leading-5 p-3 focus:outline-none"
+            />
+          ) : (
+            <Editor
+              height="100%"
+              path={activeFile.path}
+              language={activeFile.language}
+              value={activeFile.content}
+              theme={darkMode ? 'openforge-dark' : 'openforge-light'}
+              beforeMount={handleBeforeMount}
+              onMount={handleMount}
+              onChange={(nextValue) => {
+                if (!isReadOnlyTest && typeof nextValue === 'string') {
+                  updateFileContent(activeFile.path, nextValue);
+                }
+              }}
+              loading={
+                <div className="h-full w-full flex flex-col items-center justify-center gap-2.5 bg-white dark:bg-[#0B1120] text-xs font-mono text-slate-400">
+                  <Sparkles className="h-5 w-5 text-[#0EA5E9] animate-pulse" />
+                  <span>Loading Monaco Studio Editor...</span>
+                  <button
+                    type="button"
+                    onClick={() => setUseFallbackEditor(true)}
+                    className="px-2.5 py-1 rounded border border-slate-300 dark:border-[#1E293B] text-[11px] text-slate-500 dark:text-slate-300 hover:border-[#0EA5E9] hover:text-[#0EA5E9] transition-colors"
+                  >
+                    Open Instant Plain Editor
+                  </button>
+                </div>
+              }
+              options={{
+                readOnly: isReadOnlyTest,
+                fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace",
+                fontSize: 13,
+                lineHeight: 20,
+                fontLigatures: false,
+                minimap: { enabled: false },
+                scrollBeyondLastLine: false,
+                automaticLayout: true,
+                tabSize: 4,
+                insertSpaces: true,
+                wordWrap: 'on',
+                padding: { top: 12, bottom: 12 },
+                smoothScrolling: true,
+                cursorBlinking: 'smooth',
+                renderLineHighlight: 'line',
+              }}
+            />
+          )}
+        </div>
       </div>
     </div>
   );

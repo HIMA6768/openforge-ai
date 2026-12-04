@@ -137,7 +137,7 @@ export default function LandingPage({
                   Nikash Tarka
                 </span>
                 <span className="font-['Noto_Sans_Bengali',sans-serif] text-xs font-semibold px-2 py-0.5 rounded-full bg-[#D94E2A]/12 text-[#B83B1D] dark:text-[#FB923C] border border-[#D94E2A]/25">
-                  নিকষ তর্ক
+                  নিকাশ তর্ক
                 </span>
               </div>
               <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 hidden sm:block">
@@ -199,7 +199,7 @@ export default function LandingPage({
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
               <strong className="text-slate-900 dark:text-white">Nikash Tarka</strong>{' '}
               <span className="font-['Noto_Sans_Bengali',sans-serif] text-[#B83B1D] dark:text-[#FB923C]">
-                (নিকষ তর্ক)
+                (নিকাশ তর্ক)
               </span>{' '}
               turns any CS or AI topic into a live, Pyodide-verified coding arena — training
               students to write bare-metal Python, expose silent LLM hallucinations, and build
@@ -353,7 +353,7 @@ export default function LandingPage({
               Nikash Tarka
             </span>
             <span className="font-['Noto_Sans_Bengali',sans-serif] text-[#D94E2A] dark:text-[#FB923C]">
-              নিকষ তর্ক
+              নিকাশ তর্ক
             </span>
             <span>• Open-Source Student Engineering Workbench</span>
           </div>

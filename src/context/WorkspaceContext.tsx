@@ -32,6 +32,13 @@ import {
   type TokenBudgetSnapshot,
 } from '@/arenas/tokenBudgetLedger';
 import {
+  computeTestSuiteHash,
+  isHiddenTestPath,
+  isLockedTestPath,
+  partitionMissionFilesSync,
+  verifyTestSuiteIntegrity,
+} from '@/arenas/testVault';
+import {
   computeWorkspaceHash,
   loadLocalReceipts,
   saveLocalReceipts,
@@ -724,6 +731,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const curriculaRef = useRef<CurriculaMap>(curricula);
   const activeCurriculumNodeIdRef = useRef<string | null>(activeCurriculumNodeId);
 
+  const hiddenTestFilesRef = useRef<Record<string, string>>({});
+  const testSuiteHashRef = useRef<string | null>(null);
+
   useEffect(() => {
     filesRef.current = files;
   }, [files]);
@@ -883,6 +893,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const updateFileContent = useCallback(
     (path: string, nextContent: string) => {
+      if (arenaModeRef.current !== 'studio' && isLockedTestPath(path)) {
+        return;
+      }
       const current = filesRef.current[path];
       if (!current || current.content === nextContent) return;
 
@@ -946,6 +959,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const check = sanitizePath(rawPath);
       if (!check.valid) return { ok: false, error: check.error };
       const normalized = check.normalized;
+
+      
+      if (arenaModeRef.current !== 'studio' && (isLockedTestPath(normalized) || isHiddenTestPath(normalized))) {
+        return { ok: false, error: 'Test files are locked during Arena missions.' };
+      }
 
       if (filesRef.current[normalized]) {
         return { ok: false, error: `File "${normalized}" already exists.` };
@@ -1063,6 +1081,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const newPath = check.normalized;
       if (newPath === oldPath) return { ok: true };
 
+      if (
+        arenaModeRef.current !== 'studio' &&
+        (isLockedTestPath(oldPath) || isLockedTestPath(newPath) || oldPath === 'tests')
+      ) {
+        return { ok: false, error: 'Test files and the tests/ folder are locked during Arena missions.' };
+      }
+
       const currentFiles = filesRef.current;
       const currentFolders = foldersRef.current;
       let nextFolders = [...currentFolders];
@@ -1179,6 +1204,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const deleteNode = useCallback(
     (targetPath: string, nodeType: 'file' | 'folder') => {
+      if (
+        arenaModeRef.current !== 'studio' &&
+        (isLockedTestPath(targetPath) || targetPath === 'tests')
+      ) {
+        pushToast('warn', 'Test files are locked during Arena missions.');
+        return;
+      }
       const currentFiles = filesRef.current;
       const currentFolders = foldersRef.current;
       let nextFolders = [...currentFolders];
@@ -1365,17 +1397,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     async (suiteFilter: 'all' | TestSuiteKind = 'all'): Promise<ExecutionRunResult> => {
       focusPanel('test-runner');
       setIsRunningCode(true);
-      const plainFiles = toPlainFileMap(filesRef.current);
+      const visiblePlainFiles = toPlainFileMap(filesRef.current);
       const currentFolders = [...foldersRef.current];
+
+      const includeHidden = suiteFilter !== 'train';
+      const filesForWorker = includeHidden
+        ? { ...visiblePlainFiles, ...hiddenTestFilesRef.current }
+        : visiblePlainFiles;
+
+      const foldersForWorker =
+        includeHidden && Object.keys(hiddenTestFilesRef.current).length > 0
+          ? Array.from(new Set([...currentFolders, 'tests'])).sort()
+          : currentFolders;
 
       try {
         const result = await pyodideManager.run({
           mode: 'tests',
-          files: plainFiles,
-          folders: currentFolders,
+          files: filesForWorker,
+          folders: foldersForWorker,
           suiteFilter,
         });
-        commitRunOutcome(result, suiteFilter, plainFiles, currentFolders);
+        // Snapshot only visible files so hidden tests never leak into Flight Recorder
+        commitRunOutcome(result, suiteFilter, visiblePlainFiles, currentFolders);
         return result;
       } finally {
         setIsRunningCode(false);
@@ -1486,9 +1529,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       Object.values(diffTimersRef.current).forEach((timerId) => window.clearTimeout(timerId));
       diffTimersRef.current = {};
 
+      const { visibleFiles, visibleFolders, hiddenTestFiles, allTestFiles } =
+        partitionMissionFilesSync(missionFiles, missionFolders);
+
+      hiddenTestFilesRef.current = hiddenTestFiles;
+      testSuiteHashRef.current = null;
+      void computeTestSuiteHash(allTestFiles).then((hash) => {
+        testSuiteHashRef.current = hash;
+      });
+
       const now = new Date().toISOString();
       const nextFiles: Record<string, VirtualFile> = {};
-      for (const [path, content] of Object.entries(missionFiles)) {
+      for (const [path, content] of Object.entries(visibleFiles)) {
         nextFiles[path] = {
           path,
           content,
@@ -1500,8 +1552,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
       const nextFolders = Array.from(
         new Set([
-          ...missionFolders,
-          ...Object.keys(missionFiles).flatMap(collectAncestorFolders),
+          ...visibleFolders,
+          ...Object.keys(visibleFiles).flatMap(collectAncestorFolders),
         ])
       ).sort();
 
@@ -1509,7 +1561,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         ? entryFile
         : Object.keys(nextFiles).sort()[0] ?? null;
 
-      lastCommittedContentRef.current = { ...missionFiles };
+      lastCommittedContentRef.current = { ...visibleFiles };
       filesRef.current = nextFiles;
       foldersRef.current = nextFolders;
       activeFilePathRef.current = entryPath;
@@ -1531,7 +1583,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           eventType: 'init',
           activeFilePath: entryPath,
           changedFilePath: entryPath ?? undefined,
-          files: { ...missionFiles },
+          files: { ...visibleFiles },
           folders: nextFolders,
         },
       ]);
@@ -2585,6 +2637,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const submitArenaSolution = useCallback(async (): Promise<ArenaScoreBreakdown | null> => {
     if (!activeChallenge || isRunningCode || isGeneratingArena) return null;
+    const integrity = await verifyTestSuiteIntegrity(
+      testSuiteHashRef.current,
+      toPlainFileMap(filesRef.current),
+      hiddenTestFilesRef.current
+    );
+    if (!integrity.valid) {
+      pushToast(
+        'fail',
+        'Test suite integrity check failed — modified test files cannot be scored or signed.'
+      );
+      return null;
+    }
     const nextAttempts = arenaAttemptsRef.current + 1;
     arenaAttemptsRef.current = nextAttempts;
     setArenaAttempts(nextAttempts);
@@ -2618,6 +2682,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const submitGuardrailAudit = useCallback(async (): Promise<GuardrailAuditScore | null> => {
     if (!activeGuardrailChallenge || isRunningCode || isGeneratingArena) return null;
+    const integrity = await verifyTestSuiteIntegrity(
+      testSuiteHashRef.current,
+      toPlainFileMap(filesRef.current),
+      hiddenTestFilesRef.current
+    );
+    if (!integrity.valid) {
+      pushToast(
+        'fail',
+        'Test suite integrity check failed — modified test files cannot be scored or signed.'
+      );
+      return null;
+    }
     const nextAttempts = arenaAttemptsRef.current + 1;
     arenaAttemptsRef.current = nextAttempts;
     setArenaAttempts(nextAttempts);
@@ -2899,6 +2975,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     activeFilePathRef.current = 'src/main.py';
     arenaModeRef.current = 'studio';
     arenaAttemptsRef.current = 0;
+
+    hiddenTestFilesRef.current = {};
+    testSuiteHashRef.current = null;
 
     setFiles(starterFiles);
     setFolders(starterFolders);

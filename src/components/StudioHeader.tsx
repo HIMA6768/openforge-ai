@@ -45,7 +45,7 @@ export default function StudioHeader({
 
   return (
     <header className="h-12 px-3 border-b border-amber-900/15 dark:border-[#1E293B] bg-[#FAF6EE]/95 dark:bg-[#0B1120]/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0 select-none">
-      {/* Left: Nikash Tarka (নিকষ তর্ক) Emblem & Home Trigger */}
+      {/* Left: Nikash Tarka (নিকাশ তর্ক) Emblem & Home Trigger */}
       <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
@@ -61,7 +61,7 @@ export default function StudioHeader({
               Nikash Tarka
             </span>
             <span className="hidden sm:inline-flex font-['Noto_Sans_Bengali',sans-serif] text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-[#D94E2A]/12 text-[#B83B1D] dark:text-[#FB923C] border border-[#D94E2A]/25">
-              নিকষ তর্ক
+              নিকাশ তর্ক
             </span>
           </div>
         </button>
