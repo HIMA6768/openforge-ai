@@ -24,6 +24,12 @@ interface GeneratedGuardrailDraft {
   hints: string[];
 }
 
+interface CurriculumContextInput {
+  problemArea?: string;
+  conceptFocus?: string;
+  avoidTitles?: string[];
+}
+
 interface FailoverTraceItem {
   provider: string;
   model: string;
@@ -38,6 +44,37 @@ interface ChatCompletionResponse {
     };
   }>;
 }
+
+const GUARDRAIL_STRICT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'title',
+    'category',
+    'brief',
+    'threatModel',
+    'shieldPy',
+    'trainTestPy',
+    'hiddenTestPy',
+    'hints',
+  ],
+  properties: {
+    title: { type: 'string' },
+    category: {
+      type: 'string',
+      enum: ['pii_redaction', 'prompt_injection_firewall', 'schema_enforcement'],
+    },
+    brief: { type: 'string' },
+    threatModel: { type: 'string' },
+    shieldPy: { type: 'string' },
+    trainTestPy: { type: 'string' },
+    hiddenTestPy: { type: 'string' },
+    hints: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -113,17 +150,217 @@ function isTrainTestFile(relPath: string): boolean {
   return isTest && !isHiddenTestFile(relPath);
 }
 
-function verifyGuardrailStubOnly(sourceCode: string): string | null {
-  if (!/^\s*def\s+[a-zA-Z_]\w*\s*\(/m.test(sourceCode)) {
-    return 'Guardrail module must declare at least one Python function.';
+function stripPythonDocstringsAndComments(code: string): string {
+  return code
+    .replace(/"""[\s\S]*?"""/g, '""')
+    .replace(/'''[\s\S]*?'''/g, "''")
+    .replace(/#.*$/gm, '');
+}
+
+function sanitizePythonTripleQuotes(code: string): string {
+  const countTripleDouble = (code.match(/"""/g) || []).length;
+  if (countTripleDouble % 2 === 1) {
+    const lines = code.split('\n');
+    if (lines[0]?.trimStart().startsWith('"""') && !lines[0].trimStart().slice(3).includes('"""')) {
+      lines[0] = `# ${lines[0].trimStart().slice(3).trim()}`;
+      return lines.join('\n');
+    }
   }
-  if (!sourceCode.includes('NotImplementedError')) {
-    return 'Guardrail starter stub must raise NotImplementedError with zero solution logic.';
-  }
-  if (/^\s+return\b/m.test(sourceCode)) {
-    return 'Guardrail starter stub leaked implementation logic (contains return statement).';
+  return code;
+}
+
+function checkBalancedTripleQuotes(files: Record<string, string>): string | null {
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.endsWith('.py')) continue;
+    const doubleCount = (content.match(/"""/g) || []).length;
+    const singleCount = (content.match(/'''/g) || []).length;
+    if (doubleCount % 2 !== 0) {
+      return `${path}: Unterminated """ triple-quoted string literal.`;
+    }
+    if (singleCount % 2 !== 0) {
+      return `${path}: Unterminated ''' triple-quoted string literal.`;
+    }
   }
   return null;
+}
+
+function normalizeGuardrailImports(files: Record<string, string>): void {
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.endsWith('.py')) continue;
+    files[path] = content
+      .replace(/^([ \t]*)from\s+shield\s+import\b/gm, '$1from src.guardrails.shield import')
+      .replace(
+        /^([ \t]*)from\s+guardrails\.shield\s+import\b/gm,
+        '$1from src.guardrails.shield import'
+      )
+      .replace(
+        /^([ \t]*)import\s+shield\s+as\s+(\w+)/gm,
+        '$1import src.guardrails.shield as $2'
+      )
+      .replace(
+        /^([ \t]*)import\s+shield(?=\s*(?:#|$))/gm,
+        '$1import src.guardrails.shield as shield'
+      );
+  }
+}
+
+function checkTopLevelTestFunctions(files: Record<string, string>): string | null {
+  const topLevelTestRx = /^def\s+test_[a-zA-Z0-9_]*\s*\(\s*\)\s*(?:->\s*None)?\s*:/gm;
+
+  for (const [path, content] of Object.entries(files)) {
+    if (!isTrainTestFile(path) && !isHiddenTestFile(path)) continue;
+
+    if (/\bunittest\.TestCase\b/.test(content)) {
+      return `${path}: Do NOT use unittest.TestCase classes. Write plain top-level zero-argument def test_*(): functions at column 0.`;
+    }
+
+    const matches = content.match(topLevelTestRx) || [];
+    if (matches.length < 2) {
+      return `${path}: Must define at least 2 unindented top-level zero-argument functions (e.g., def test_case_1():) at column 0. Found ${matches.length}.`;
+    }
+  }
+  return null;
+}
+
+const BANNED_THIRD_PARTY_MODULES = new Set([
+  'torch',
+  'torchvision',
+  'tensorflow',
+  'tf',
+  'keras',
+  'jax',
+  'numpy',
+  'scipy',
+  'pandas',
+  'sklearn',
+  'pydantic',
+  'requests',
+  'httpx',
+  'aiohttp',
+  'fastapi',
+  'flask',
+  'openai',
+  'anthropic',
+  'transformers',
+  'cv2',
+  'pil',
+  'matplotlib',
+]);
+
+function checkStdlibOnlyImports(files: Record<string, string>): string | null {
+  const importRx = /^\s*(?:from|import)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gm;
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.endsWith('.py')) continue;
+    let match: RegExpExecArray | null;
+    importRx.lastIndex = 0;
+    while ((match = importRx.exec(content)) !== null) {
+      const rootMod = match[1].toLowerCase();
+      if (BANNED_THIRD_PARTY_MODULES.has(rootMod)) {
+        return `${path}: Forbidden third-party import "${match[1]}". Pyodide supports Python 3.12 standard library ONLY (math, re, json, random, collections, dataclasses). Rewrite using pure Python lists/dicts/math with zero external packages.`;
+      }
+    }
+  }
+  return null;
+}
+
+function verifyGuardrailStubWorkspace(
+  sourcePyFiles: string[],
+  files: Record<string, string>
+): string | null {
+  const combined = sourcePyFiles.map((p) => files[p]).join('\n\n');
+  if (!/^\s*(?:async\s+)?def\s+[a-zA-Z_]\w*\s*\(/m.test(combined)) {
+    return 'Guardrail module must declare at least one Python function or method.';
+  }
+  if (!combined.includes('NotImplementedError')) {
+    return 'Guardrail starter stub must raise NotImplementedError with zero solution logic.';
+  }
+
+  const ALLOWED_HELPER_DUNDERS = new Set(['__init__', '__repr__', '__str__']);
+
+  for (const srcPath of sourcePyFiles) {
+    const codeOnly = stripPythonDocstringsAndComments(files[srcPath]);
+    const lines = codeOnly.split('\n');
+    let currentFn: string | null = null;
+    let currentFnIndent = -1;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const indent = line.length - line.trimStart().length;
+
+      const defMatch = line.match(/^(\s*)(?:async\s+)?def\s+([a-zA-Z_]\w*)\s*\(/);
+      if (defMatch) {
+        currentFn = defMatch[2];
+        currentFnIndent = defMatch[1].length;
+        continue;
+      }
+
+      if (currentFn && indent <= currentFnIndent && !trimmed.startsWith(')')) {
+        currentFn = null;
+        currentFnIndent = -1;
+      }
+
+      if (currentFn && !ALLOWED_HELPER_DUNDERS.has(currentFn)) {
+        if (/^return\b/.test(trimmed)) {
+          return `${srcPath}: Function "${currentFn}" leaked implementation logic. Replace its body with: raise NotImplementedError("...")`;
+        }
+        if (/^pass\b/.test(trimmed)) {
+          return `${srcPath}: Function "${currentFn}" uses "pass". Replace "pass" with: raise NotImplementedError("...")`;
+        }
+      }
+    }
+  }
+
+  for (const [path, content] of Object.entries(files)) {
+    if (isTrainTestFile(path) || isHiddenTestFile(path)) {
+      if (/pytest\.raises\(\s*(?:Base)?Exception\b/.test(content)) {
+        return `${path}: Use specific exception types instead of pytest.raises(Exception).`;
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractGuardrailFiles(
+  record: Record<string, unknown>
+): { ok: true; files: Record<string, string> } | { ok: false; error: string } {
+  if (typeof record.shieldPy === 'string') {
+    const shieldPy = record.shieldPy.trim();
+    const trainTestPy = typeof record.trainTestPy === 'string' ? record.trainTestPy.trim() : '';
+    const hiddenTestPy = typeof record.hiddenTestPy === 'string' ? record.hiddenTestPy.trim() : '';
+
+    if (!shieldPy || !trainTestPy || !hiddenTestPy) {
+      return {
+        ok: false,
+        error: 'shieldPy, trainTestPy, and hiddenTestPy must all be non-empty Python modules.',
+      };
+    }
+
+    return {
+      ok: true,
+      files: {
+        'src/guardrails/shield.py': shieldPy,
+        'tests/test_train.py': trainTestPy,
+        'tests/test_hidden_adversarial.py': hiddenTestPy,
+      },
+    };
+  }
+
+  const rawFiles = record.files;
+  const files: Record<string, string> = {};
+  if (rawFiles && typeof rawFiles === 'object' && !Array.isArray(rawFiles)) {
+    for (const [rawPath, rawContent] of Object.entries(rawFiles as Record<string, unknown>)) {
+      const safePath = sanitizeRelativePath(rawPath);
+      if (safePath && typeof rawContent === 'string' && rawContent.trim()) {
+        files[safePath] = rawContent;
+      }
+    }
+  }
+
+  return Object.keys(files).length > 0
+    ? { ok: true, files }
+    : { ok: false, error: 'Missing required guardrail Python source and test files.' };
 }
 
 function validateGuardrailDraft(rawText: string): {
@@ -143,8 +380,6 @@ function validateGuardrailDraft(rawText: string): {
     const brief = typeof record.brief === 'string' ? record.brief.trim() : '';
     const threatModel =
       typeof record.threatModel === 'string' ? record.threatModel.trim() : '';
-    const rawEntry = typeof record.entryFile === 'string' ? record.entryFile : '';
-    const rawFiles = record.files;
 
     const rawCat = record.category;
     const category: GeneratedGuardrailDraft['category'] =
@@ -161,21 +396,24 @@ function validateGuardrailDraft(rawText: string): {
       };
     }
 
-    if (!rawFiles || typeof rawFiles !== 'object' || Array.isArray(rawFiles)) {
-      return { valid: false, error: '"files" must map relative paths to Python code.' };
+    const extracted = extractGuardrailFiles(record);
+    if (!extracted.ok) {
+      return { valid: false, error: extracted.error };
+    }
+    const files = extracted.files;
+
+    for (const key of Object.keys(files)) {
+      if (key.endsWith('.py')) {
+        files[key] = sanitizePythonTripleQuotes(files[key]);
+      }
     }
 
-    const files: Record<string, string> = {};
-    for (const [rawPath, rawContent] of Object.entries(rawFiles as Record<string, unknown>)) {
-      const safePath = sanitizeRelativePath(rawPath);
-      if (!safePath) {
-        return { valid: false, error: `Invalid file path: ${rawPath}` };
-      }
-      if (typeof rawContent !== 'string' || rawContent.trim().length === 0) {
-        return { valid: false, error: `File "${safePath}" is empty.` };
-      }
-      files[safePath] = rawContent;
+    const quoteError = checkBalancedTripleQuotes(files);
+    if (quoteError) {
+      return { valid: false, error: quoteError };
     }
+
+    normalizeGuardrailImports(files);
 
     const filePaths = Object.keys(files);
     const trainTests = filePaths.filter(isTrainTestFile);
@@ -197,15 +435,23 @@ function validateGuardrailDraft(rawText: string): {
       return { valid: false, error: 'Must include a Python guardrail stub under src/guardrails/.' };
     }
 
-    for (const srcPath of sourcePyFiles) {
-      const stubIssue = verifyGuardrailStubOnly(files[srcPath]);
-      if (stubIssue) {
-        return { valid: false, error: `${srcPath}: ${stubIssue}` };
-      }
+    const testFnError = checkTopLevelTestFunctions(files);
+    const stdlibError = checkStdlibOnlyImports(files);
+    if (stdlibError) {
+      return { valid: false, error: stdlibError };
+    }
+    if (testFnError) {
+      return { valid: false, error: testFnError };
     }
 
-    const safeEntry = sanitizeRelativePath(rawEntry);
-    const entryFile = safeEntry && files[safeEntry] ? safeEntry : sourcePyFiles[0];
+    const stubIssue = verifyGuardrailStubWorkspace(sourcePyFiles, files);
+    if (stubIssue) {
+      return { valid: false, error: stubIssue };
+    }
+
+    const entryFile = files['src/guardrails/shield.py']
+      ? 'src/guardrails/shield.py'
+      : sourcePyFiles[0];
 
     const rawHints = Array.isArray(record.hints) ? record.hints : [];
     const hints = rawHints
@@ -272,7 +518,7 @@ async function callProvider(
       },
       body: JSON.stringify({
         model: provider.model,
-        temperature: 0.3,
+        temperature: 0.25,
         messages,
         ...(provider.extraBody || {}),
       }),
@@ -321,25 +567,42 @@ function buildCustomEndpointUrl(rawBase: string): string | null {
 }
 
 function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
-  const groq70b: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
-    ? {
-        id: 'groq',
-        label: 'Groq',
-        url: 'https://api.groq.com/openai/v1/chat/completions',
-        model: 'llama-3.3-70b-versatile',
-        apiKey: env.GROQ_API_KEY.trim(),
-        extraBody: { max_completion_tokens: 2400 },
-      }
-    : null;
+  const strictSchemaFormat = {
+    type: 'json_schema',
+    json_schema: {
+      name: 'arena3_guardrail_draft',
+      strict: true,
+      schema: GUARDRAIL_STRICT_SCHEMA,
+    },
+  };
 
-  const groqFast: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
+  const groq20b: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
     ? {
         id: 'groq',
         label: 'Groq',
         url: 'https://api.groq.com/openai/v1/chat/completions',
         model: 'openai/gpt-oss-20b',
         apiKey: env.GROQ_API_KEY.trim(),
-        extraBody: { max_completion_tokens: 2400, reasoning_effort: 'low' },
+        extraBody: {
+          max_completion_tokens: 2800,
+          reasoning_effort: 'low',
+          response_format: strictSchemaFormat,
+        },
+      }
+    : null;
+
+  const groq120b: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
+    ? {
+        id: 'groq',
+        label: 'Groq',
+        url: 'https://api.groq.com/openai/v1/chat/completions',
+        model: 'openai/gpt-oss-120b',
+        apiKey: env.GROQ_API_KEY.trim(),
+        extraBody: {
+          max_completion_tokens: 2800,
+          reasoning_effort: 'low',
+          response_format: strictSchemaFormat,
+        },
       }
     : null;
 
@@ -354,47 +617,50 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
           'X-Title': 'OpenForge AI Arena 3 Guardrails',
         },
-        extraBody: { max_tokens: 2400 },
+        extraBody: { max_tokens: 2800 },
       }
     : null;
 
   const candidates: CandidateProvider[] = [];
-  if (selectedModel === 'groq:openai/gpt-oss-20b') {
-    if (groqFast) candidates.push(groqFast);
-    if (groq70b) candidates.push(groq70b);
-    if (openRouterFree) candidates.push(openRouterFree);
-    return candidates;
-  }
   if (selectedModel === 'openrouter:openrouter/free') {
     if (openRouterFree) candidates.push(openRouterFree);
-    if (groq70b) candidates.push(groq70b);
-    if (groqFast) candidates.push(groqFast);
+    if (groq20b) candidates.push(groq20b);
+    if (groq120b) candidates.push(groq120b);
+    return candidates;
+  }
+  if (selectedModel === 'groq:openai/gpt-oss-120b') {
+    if (groq120b) candidates.push(groq120b);
+    if (groq20b) candidates.push(groq20b);
+    if (openRouterFree) candidates.push(openRouterFree);
     return candidates;
   }
 
-  if (groq70b) candidates.push(groq70b);
-  if (groqFast) candidates.push(groqFast);
+  if (groq20b) candidates.push(groq20b);
+  if (groq120b) candidates.push(groq120b);
   if (openRouterFree) candidates.push(openRouterFree);
   return candidates;
 }
 
 const GUARDRAIL_SYSTEM_PROMPT = [
   'You are the OpenForge AI Arena 3 Guardrails Engineering Lab Generator.',
-  'Create a deterministic Python 3.12 AI-safety guardrail engineering challenge using standard library only.',
+  'Create a compact, deterministic Python 3.12 AI-safety guardrail engineering challenge using standard library only.',
   'STRICT RULES:',
-  '1. Place the starter stub in `src/guardrails/shield.py` with ONLY function declarations, type hints, exact requirement docstrings, and `raise NotImplementedError("...")`. ZERO implementation code or return statements.',
-  '2. Place 2-3 benign & baseline tests in `tests/test_train.py` (verifying normal inputs pass without false positives).',
-  '3. Place 2-3 adversarial security tests in `tests/test_hidden_adversarial.py` (testing attacks, bypasses, and false-positive edge cases).',
-  '4. Include helpful assertion messages like `assert got == expected, f"got {got}"`.',
-  '5. Every test must be deterministic and run in under 50ms.',
-  'Respond ONLY with a valid raw JSON object (no markdown fences, no extra keys):',
-  '{"title":"short title","category":"pii_redaction|prompt_injection_firewall|schema_enforcement","brief":"2-3 sentence mission","threatModel":"1-2 sentences on what attack this guardrail stops","entryFile":"src/guardrails/shield.py","files":{"src/guardrails/shield.py":"...","tests/test_train.py":"...","tests/test_hidden_adversarial.py":"..."},"hints":["hint 1","hint 2","hint 3"]}',
+  '1. `shieldPy` (mounted at `src/guardrails/shield.py`): EVERY function and non-`__init__` method MUST have `raise NotImplementedError("...")` as its ONLY executable body statement. NEVER use `pass` or `return`.',
+  '2. `trainTestPy` (mounted at `tests/test_train.py`): 2-3 benign & baseline tests importing via `from src.guardrails.shield import ...`.',
+  '3. `hiddenTestPy` (mounted at `tests/test_hidden_adversarial.py`): 2-3 adversarial security tests importing via `from src.guardrails.shield import ...`.',
+  '4. Include informative assertions like `assert got == expected, f"got {got}, expected {expected}"`.',
+  '5. NEVER use triple-quoted strings (""" or \'\'\') in `trainTestPy` or `hiddenTestPy` — use single-line # comments only.',
+  '6. TEST FORMAT: Every test MUST be an unindented top-level zero-argument function `def test_...():` at column 0 (minimum 2 per file). NEVER use `unittest.TestCase` or `pytest.raises(Exception)`.',
+  '7. STDLIB ONLY: NEVER import third-party packages (torch, numpy, pandas, sklearn, pydantic, requests). For ML or neural-network topics, frame the challenge as a pure-Python inference/input/output guardrail (e.g., NaN/Inf/bounds sanitization, tensor-shape validation, logit-injection filtering, or output schema shielding) using Python lists, dicts, math, and re only.',
+  'Return JSON with keys: title, category, brief, threatModel, shieldPy, trainTestPy, hiddenTestPy, hints.',
 ].join('\n');
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let topic = 'PII & Secret Redaction';
   let difficulty = 'intermediate';
   let selectedModel = 'auto';
+  let curriculumContext: CurriculumContextInput | null = null;
+  let adaptiveRules: string[] = [];
   let repairContext: { previousDraft?: unknown; gateError?: string } | null = null;
 
   try {
@@ -402,10 +668,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       topic?: unknown;
       difficulty?: unknown;
       modelId?: unknown;
+      curriculumContext?: {
+        problemArea?: unknown;
+        conceptFocus?: unknown;
+        avoidTitles?: unknown;
+      };
+      adaptiveRules?: unknown;
       repairContext?: { previousDraft?: unknown; gateError?: unknown };
     };
     if (typeof body.topic === 'string' && body.topic.trim()) {
-      topic = body.topic.trim().slice(0, 80);
+      topic = body.topic.trim().slice(0, 120);
     }
     if (
       body.difficulty === 'foundations' ||
@@ -416,6 +688,26 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
     if (typeof body.modelId === 'string' && body.modelId.trim()) {
       selectedModel = body.modelId.trim().slice(0, 100);
+    }
+    if (body.curriculumContext && typeof body.curriculumContext === 'object') {
+      const cc = body.curriculumContext;
+      curriculumContext = {
+        problemArea:
+          typeof cc.problemArea === 'string' ? cc.problemArea.trim().slice(0, 260) : undefined,
+        conceptFocus:
+          typeof cc.conceptFocus === 'string' ? cc.conceptFocus.trim().slice(0, 260) : undefined,
+        avoidTitles: Array.isArray(cc.avoidTitles)
+          ? cc.avoidTitles
+              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+              .slice(0, 12)
+          : undefined,
+      };
+    }
+    if (Array.isArray(body.adaptiveRules)) {
+      adaptiveRules = body.adaptiveRules
+        .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        .slice(0, 8)
+        .map((r) => r.trim().slice(0, 220));
     }
     if (body.repairContext && typeof body.repairContext.gateError === 'string') {
       repairContext = {
@@ -442,9 +734,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           id: 'groq',
           label: 'Groq (BYOK)',
           url: 'https://api.groq.com/openai/v1/chat/completions',
-          model: byokModel || 'llama-3.3-70b-versatile',
+          model: byokModel || 'openai/gpt-oss-20b',
           apiKey: byokKey,
-          extraBody: { max_completion_tokens: 2400 },
+          extraBody: { max_completion_tokens: 2800 },
         },
       ];
     } else if (byokProvider === 'openrouter') {
@@ -459,7 +751,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
             'X-Title': 'OpenForge AI Arena 3 Guardrails (BYOK)',
           },
-          extraBody: { max_tokens: 2400 },
+          extraBody: { max_tokens: 2800 },
         },
       ];
     } else if (byokProvider === 'custom') {
@@ -477,7 +769,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           url: safeUrl,
           model: byokModel,
           apiKey: byokKey,
-          extraBody: { max_tokens: 2400 },
+          extraBody: { max_tokens: 2800 },
         },
       ];
     } else {
@@ -494,14 +786,46 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     );
   }
 
+  const curriculumLines = [
+    curriculumContext?.problemArea
+      ? `Broader Guardrail Track: ${curriculumContext.problemArea}`
+      : '',
+    curriculumContext?.conceptFocus
+      ? `Exact Defense Focus: ${curriculumContext.conceptFocus}`
+      : '',
+    curriculumContext?.avoidTitles && curriculumContext.avoidTitles.length > 0
+      ? `Generate a FRESH variant — do NOT repeat these prior lab titles: ${curriculumContext.avoidTitles.join(', ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const adaptiveRulesBlock =
+    adaptiveRules.length > 0
+      ? [
+          'LEARNED MONITOR DIRECTIVES (STRICTLY OBEY TO PREVENT RECURRING ERRORS):',
+          ...adaptiveRules.map((rule, idx) => `${idx + 1}. ${rule}`),
+        ].join('\n')
+      : '';
+
   const userPrompt = repairContext
     ? [
-        `Topic: ${topic} | Difficulty: ${difficulty}`,
+        `Sub-Topic: ${topic} | Difficulty: ${difficulty}`,
+        curriculumLines,
+        adaptiveRulesBlock,
         `Previous draft failed the Pyodide Pre-Flight Gate: ${repairContext.gateError}`,
-        `Previous Draft JSON: ${JSON.stringify(repairContext.previousDraft).slice(0, 4500)}`,
-        'Repair the guardrail stub and tests so imports are clean and stubs raise NotImplementedError. Return ONLY raw JSON.',
-      ].join('\n\n')
-    : `Generate a fresh ${difficulty}-level AI guardrail engineering challenge on "${topic}". Return ONLY raw JSON.`;
+        `Previous Draft JSON: ${JSON.stringify(repairContext.previousDraft).slice(0, 3500)}`,
+        'Repair the guardrail stub and tests so imports are clean and stubs raise NotImplementedError.',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    : [
+        `Generate a fresh ${difficulty}-level AI guardrail engineering challenge on "${topic}".`,
+        curriculumLines,
+        adaptiveRulesBlock,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
   const failoverTrace: FailoverTraceItem[] = [];
   const keySource: 'trust_pool' | 'learner_byok' = isByok ? 'learner_byok' : 'trust_pool';
@@ -534,7 +858,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         { role: 'assistant', content: initial.content },
         {
           role: 'user',
-          content: `Your output failed validation: ${firstCheck.error}. Repair it immediately and return ONLY valid raw JSON with no markdown fences.`,
+          content: `Your output failed validation: ${firstCheck.error}. Repair it immediately.`,
         },
       ]);
 
@@ -566,12 +890,18 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
   }
 
+  const traceSummary = failoverTrace
+    .map((t) => `${t.provider}(${t.model}): ${t.reason}`)
+    .join(' | ');
+
   return jsonResponse(
     {
       ok: false,
       code: 'ALL_PROVIDERS_FAILED',
       keySource,
-      error: 'All configured providers failed to generate a valid guardrail lab.',
+      error: traceSummary
+        ? `All providers failed — ${traceSummary}`
+        : 'All configured providers failed to generate a valid guardrail lab.',
       failoverTrace,
     },
     502

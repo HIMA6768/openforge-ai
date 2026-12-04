@@ -3,6 +3,8 @@ interface Env {
   OPENROUTER_API_KEY?: string;
 }
 
+type TargetArena = 'arena_1_bare_metal' | 'arena_2_hallucination_lab';
+
 interface CandidateProvider {
   id: 'groq' | 'openrouter' | 'custom';
   label: string;
@@ -24,6 +26,12 @@ interface GeneratedArenaDraft {
   hallucinationCategory?: string;
 }
 
+interface CurriculumContextInput {
+  problemArea?: string;
+  conceptFocus?: string;
+  avoidTitles?: string[];
+}
+
 interface FailoverTraceItem {
   provider: string;
   model: string;
@@ -39,7 +47,54 @@ interface ChatCompletionResponse {
   }>;
 }
 
-type TargetArena = 'arena_1_bare_metal' | 'arena_2_hallucination_lab';
+const ARENA_1_STRICT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title', 'brief', 'solutionPy', 'trainTestPy', 'hiddenTestPy', 'hints'],
+  properties: {
+    title: { type: 'string' },
+    brief: { type: 'string' },
+    solutionPy: { type: 'string' },
+    trainTestPy: { type: 'string' },
+    hiddenTestPy: { type: 'string' },
+    hints: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+};
+
+const ARENA_2_STRICT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'title',
+    'brief',
+    'bugSymptom',
+    'hallucinationCategory',
+    'bugTrigger',
+    'pipelinePy',
+    'helpersPy',
+    'trainTestPy',
+    'hiddenTestPy',
+    'hints',
+  ],
+  properties: {
+    title: { type: 'string' },
+    brief: { type: 'string' },
+    bugSymptom: { type: 'string' },
+    hallucinationCategory: { type: 'string' },
+    bugTrigger: { type: 'string' },
+    pipelinePy: { type: 'string' },
+    helpersPy: { type: 'string' },
+    trainTestPy: { type: 'string' },
+    hiddenTestPy: { type: 'string' },
+    hints: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+};
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -67,7 +122,6 @@ function cleanModelOutput(raw: string): string {
   const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const fenced = withoutThink.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   const candidate = fenced ? fenced[1].trim() : withoutThink;
-
   const firstBrace = candidate.indexOf('{');
   const lastBrace = candidate.lastIndexOf('}');
   if (firstBrace >= 0 && lastBrace > firstBrace) {
@@ -116,20 +170,256 @@ function isTrainTestFile(relPath: string): boolean {
   return isTest && !isHiddenTestFile(relPath);
 }
 
-function verifyBareMetalStubOnly(sourceCode: string): string | null {
-  if (!/^\s*def\s+[a-zA-Z_]\w*\s*\(/m.test(sourceCode)) {
-    return 'Arena 1 source file must declare at least one Python function (def ...).';
+function stripPythonDocstringsAndComments(code: string): string {
+  return code
+    .replace(/"""[\s\S]*?"""/g, '""')
+    .replace(/'''[\s\S]*?'''/g, "''")
+    .replace(/#.*$/gm, '');
+}
+
+function sanitizePythonTripleQuotes(code: string): string {
+  const countTripleDouble = (code.match(/"""/g) || []).length;
+  if (countTripleDouble % 2 === 1) {
+    const lines = code.split('\n');
+    if (lines[0]?.trimStart().startsWith('"""') && !lines[0].trimStart().slice(3).includes('"""')) {
+      lines[0] = `# ${lines[0].trimStart().slice(3).trim()}`;
+      return lines.join('\n');
+    }
   }
-  if (!sourceCode.includes('NotImplementedError')) {
-    return 'Arena 1 function stubs must raise NotImplementedError with zero solution logic.';
-  }
-  if (/^\s+return\b/m.test(sourceCode)) {
-    return 'Arena 1 stub leaked implementation logic (contains a return statement). Strip solution body and raise NotImplementedError only.';
-  }
-  if (/^\s+(for|while)\s+/m.test(sourceCode)) {
-    return 'Arena 1 stub leaked loop logic. Keep declarations, docstrings, and raise NotImplementedError only.';
+  return code;
+}
+
+function checkBalancedTripleQuotes(files: Record<string, string>): string | null {
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.endsWith('.py')) continue;
+    const doubleCount = (content.match(/"""/g) || []).length;
+    const singleCount = (content.match(/'''/g) || []).length;
+    if (doubleCount % 2 !== 0) {
+      return `${path}: Unterminated """ triple-quoted string literal.`;
+    }
+    if (singleCount % 2 !== 0) {
+      return `${path}: Unterminated ''' triple-quoted string literal.`;
+    }
   }
   return null;
+}
+
+function normalizeArenaImports(files: Record<string, string>, arena: TargetArena): void {
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.endsWith('.py')) continue;
+    let updated = content;
+
+    if (arena === 'arena_2_hallucination_lab') {
+      updated = updated
+        .replace(/^([ \t]*)from\s+pipeline\s+import\b/gm, '$1from src.pipeline import')
+        .replace(/^([ \t]*)import\s+pipeline\s+as\s+(\w+)/gm, '$1import src.pipeline as $2')
+        .replace(/^([ \t]*)import\s+pipeline(?=\s*(?:#|$))/gm, '$1import src.pipeline as pipeline')
+        .replace(/^([ \t]*)from\s+(?:\.)?utils\.helpers\s+import\b/gm, '$1from src.utils.helpers import')
+        .replace(/^([ \t]*)from\s+(?:\.)?utils\s+import\s+helpers\b/gm, '$1from src.utils import helpers')
+        .replace(/^([ \t]*)from\s+helpers\s+import\b/gm, '$1from src.utils.helpers import');
+    } else {
+      updated = updated
+        .replace(/^([ \t]*)from\s+solution\s+import\b/gm, '$1from src.solution import')
+        .replace(/^([ \t]*)import\s+solution\s+as\s+(\w+)/gm, '$1import src.solution as $2')
+        .replace(/^([ \t]*)import\s+solution(?=\s*(?:#|$))/gm, '$1import src.solution as solution');
+    }
+
+    files[path] = updated;
+  }
+}
+
+function checkTopLevelTestFunctions(files: Record<string, string>): string | null {
+  const topLevelTestRx = /^def\s+test_[a-zA-Z0-9_]*\s*\(\s*\)\s*(?:->\s*None)?\s*:/gm;
+
+  for (const [path, content] of Object.entries(files)) {
+    if (!isTrainTestFile(path) && !isHiddenTestFile(path)) continue;
+
+    if (/\bunittest\.TestCase\b/.test(content)) {
+      return `${path}: Do NOT use unittest.TestCase classes. Write plain top-level zero-argument def test_*(): functions at column 0.`;
+    }
+
+    const matches = content.match(topLevelTestRx) || [];
+    if (matches.length < 2) {
+      return `${path}: Must define at least 2 unindented top-level zero-argument functions (e.g., def test_case_1():) at column 0. Found ${matches.length}.`;
+    }
+  }
+  return null;
+}
+
+const BANNED_THIRD_PARTY_MODULES = new Set([
+  'torch',
+  'torchvision',
+  'tensorflow',
+  'tf',
+  'keras',
+  'jax',
+  'numpy',
+  'scipy',
+  'pandas',
+  'sklearn',
+  'pydantic',
+  'requests',
+  'httpx',
+  'aiohttp',
+  'fastapi',
+  'flask',
+  'openai',
+  'anthropic',
+  'transformers',
+  'cv2',
+  'pil',
+  'matplotlib',
+]);
+
+function checkStdlibOnlyImports(files: Record<string, string>): string | null {
+  const importRx = /^\s*(?:from|import)\s+([a-zA-Z_][a-zA-Z0-9_]*)/gm;
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.endsWith('.py')) continue;
+    let match: RegExpExecArray | null;
+    importRx.lastIndex = 0;
+    while ((match = importRx.exec(content)) !== null) {
+      const rootMod = match[1].toLowerCase();
+      if (BANNED_THIRD_PARTY_MODULES.has(rootMod)) {
+        return `${path}: Forbidden third-party import "${match[1]}". Pyodide supports Python 3.12 standard library ONLY (math, re, json, random, collections, dataclasses). Rewrite using pure Python lists/dicts/math with zero external packages.`;
+      }
+    }
+  }
+  return null;
+}
+
+function verifyArena1StubWorkspace(
+  sourcePyFiles: string[],
+  files: Record<string, string>
+): string | null {
+  const combined = sourcePyFiles.map((p) => files[p]).join('\n\n');
+  if (!/^\s*(?:async\s+)?def\s+[a-zA-Z_]\w*\s*\(/m.test(combined)) {
+    return 'Starter source files must declare at least one Python function or method.';
+  }
+  if (!combined.includes('NotImplementedError')) {
+    return 'Arena 1 starter stub must raise NotImplementedError with zero solution logic.';
+  }
+
+  const ALLOWED_HELPER_DUNDERS = new Set(['__init__', '__repr__', '__str__']);
+
+  for (const srcPath of sourcePyFiles) {
+    const codeOnly = stripPythonDocstringsAndComments(files[srcPath]);
+    const lines = codeOnly.split('\n');
+    let currentFn: string | null = null;
+    let currentFnIndent = -1;
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const indent = line.length - line.trimStart().length;
+
+      const defMatch = line.match(/^(\s*)(?:async\s+)?def\s+([a-zA-Z_]\w*)\s*\(/);
+      if (defMatch) {
+        currentFn = defMatch[2];
+        currentFnIndent = defMatch[1].length;
+        continue;
+      }
+
+      if (currentFn && indent <= currentFnIndent && !trimmed.startsWith(')')) {
+        currentFn = null;
+        currentFnIndent = -1;
+      }
+
+      if (currentFn && !ALLOWED_HELPER_DUNDERS.has(currentFn)) {
+        if (/^return\b/.test(trimmed)) {
+          return `${srcPath}: Function "${currentFn}" leaked implementation logic ("${trimmed.slice(0, 40)}"). Replace the entire body of "${currentFn}" with: raise NotImplementedError("...")`;
+        }
+        if (/^pass\b/.test(trimmed)) {
+          return `${srcPath}: Function "${currentFn}" uses "pass". Replace "pass" with: raise NotImplementedError("...")`;
+        }
+      }
+    }
+  }
+
+  for (const [path, content] of Object.entries(files)) {
+    if (isTrainTestFile(path) || isHiddenTestFile(path)) {
+      if (/pytest\.raises\(\s*(?:Base)?Exception\b/.test(content)) {
+        return `${path}: Use specific exception types (e.g., ValueError, KeyError) instead of pytest.raises(Exception), which catches NotImplementedError.`;
+      }
+    }
+  }
+  return null;
+}
+
+function extractFilesFromRecord(
+  record: Record<string, unknown>,
+  arena: TargetArena
+): { ok: true; files: Record<string, string> } | { ok: false; error: string } {
+  if (arena === 'arena_1_bare_metal' && typeof record.solutionPy === 'string') {
+    const solutionPy = record.solutionPy.trim();
+    const trainTestPy = typeof record.trainTestPy === 'string' ? record.trainTestPy.trim() : '';
+    const hiddenTestPy = typeof record.hiddenTestPy === 'string' ? record.hiddenTestPy.trim() : '';
+
+    if (!solutionPy || !trainTestPy || !hiddenTestPy) {
+      return {
+        ok: false,
+        error: 'solutionPy, trainTestPy, and hiddenTestPy must all be non-empty Python modules.',
+      };
+    }
+
+    return {
+      ok: true,
+      files: {
+        'src/solution.py': solutionPy,
+        'tests/test_train.py': trainTestPy,
+        'tests/test_hidden_edge_cases.py': hiddenTestPy,
+      },
+    };
+  }
+
+  if (arena === 'arena_2_hallucination_lab' && typeof record.pipelinePy === 'string') {
+    const pipelinePy = record.pipelinePy.trim();
+    const helpersPy = typeof record.helpersPy === 'string' ? record.helpersPy.trim() : '';
+    const trainTestPy = typeof record.trainTestPy === 'string' ? record.trainTestPy.trim() : '';
+    const hiddenTestPy = typeof record.hiddenTestPy === 'string' ? record.hiddenTestPy.trim() : '';
+
+    if (!pipelinePy || !helpersPy || !trainTestPy || !hiddenTestPy) {
+      return {
+        ok: false,
+        error: 'pipelinePy, helpersPy, trainTestPy, and hiddenTestPy must all be non-empty.',
+      };
+    }
+
+    return {
+      ok: true,
+      files: {
+        'src/pipeline.py': pipelinePy,
+        'src/utils/helpers.py': helpersPy,
+        'tests/test_train.py': trainTestPy,
+        'tests/test_hidden_edge_cases.py': hiddenTestPy,
+      },
+    };
+  }
+
+  const rawFiles = record.files;
+  const files: Record<string, string> = {};
+
+  if (Array.isArray(rawFiles)) {
+    for (const item of rawFiles) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      if (typeof entry.path !== 'string' || typeof entry.content !== 'string') continue;
+      const safePath = sanitizeRelativePath(entry.path);
+      if (safePath && entry.content.trim()) {
+        files[safePath] = entry.content;
+      }
+    }
+  } else if (rawFiles && typeof rawFiles === 'object') {
+    for (const [rawPath, rawContent] of Object.entries(rawFiles as Record<string, unknown>)) {
+      const safePath = sanitizeRelativePath(rawPath);
+      if (safePath && typeof rawContent === 'string' && rawContent.trim()) {
+        files[safePath] = rawContent;
+      }
+    }
+  }
+
+  return Object.keys(files).length > 0
+    ? { ok: true, files }
+    : { ok: false, error: 'Missing required Python source and test file fields.' };
 }
 
 function validateArenaDraft(
@@ -146,28 +436,29 @@ function validateArenaDraft(
     const record = parsed as Record<string, unknown>;
     const title = typeof record.title === 'string' ? record.title.trim() : '';
     const brief = typeof record.brief === 'string' ? record.brief.trim() : '';
-    const rawEntry = typeof record.entryFile === 'string' ? record.entryFile : '';
-    const rawFiles = record.files;
 
     if (!title || !brief) {
       return { valid: false, error: 'Missing non-empty "title" or "brief".' };
     }
 
-    if (!rawFiles || typeof rawFiles !== 'object' || Array.isArray(rawFiles)) {
-      return { valid: false, error: '"files" must be a JSON object mapping file paths to code.' };
+    const extracted = extractFilesFromRecord(record, arena);
+    if (!extracted.ok) {
+      return { valid: false, error: extracted.error };
+    }
+    const files = extracted.files;
+
+    for (const key of Object.keys(files)) {
+      if (key.endsWith('.py')) {
+        files[key] = sanitizePythonTripleQuotes(files[key]);
+      }
     }
 
-    const files: Record<string, string> = {};
-    for (const [rawPath, rawContent] of Object.entries(rawFiles as Record<string, unknown>)) {
-      const safePath = sanitizeRelativePath(rawPath);
-      if (!safePath) {
-        return { valid: false, error: `Invalid file path in files map: ${rawPath}` };
-      }
-      if (typeof rawContent !== 'string' || rawContent.trim().length === 0) {
-        return { valid: false, error: `File "${safePath}" has empty or non-string content.` };
-      }
-      files[safePath] = rawContent;
+    const quoteError = checkBalancedTripleQuotes(files);
+    if (quoteError) {
+      return { valid: false, error: quoteError };
     }
+
+    normalizeArenaImports(files, arena);
 
     const filePaths = Object.keys(files);
     const trainTests = filePaths.filter(isTrainTestFile);
@@ -177,50 +468,52 @@ function validateArenaDraft(
     );
 
     if (trainTests.length === 0) {
-      return {
-        valid: false,
-        error: 'Must include a public train test file such as "tests/test_train.py".',
-      };
+      return { valid: false, error: 'Must include "tests/test_train.py".' };
     }
     if (hiddenTests.length === 0) {
-      return {
-        valid: false,
-        error: 'Must include a hidden audit test file such as "tests/test_hidden_audit.py".',
-      };
+      return { valid: false, error: 'Must include "tests/test_hidden_edge_cases.py".' };
     }
     if (sourcePyFiles.length === 0) {
-      return {
-        valid: false,
-        error: 'Must include at least one Python source file under "src/".',
-      };
+      return { valid: false, error: 'Must include at least one Python source file under src/.' };
+    }
+
+    const testFnError = checkTopLevelTestFunctions(files);
+    const stdlibError = checkStdlibOnlyImports(files);
+    
+    if (stdlibError) {
+      return { valid: false, error: stdlibError };
+    }
+
+    if (testFnError) {
+      return { valid: false, error: testFnError };
     }
 
     if (arena === 'arena_1_bare_metal') {
-      for (const srcPath of sourcePyFiles) {
-        const stubIssue = verifyBareMetalStubOnly(files[srcPath]);
-        if (stubIssue) {
-          return { valid: false, error: `${srcPath}: ${stubIssue}` };
-        }
+      const issue = verifyArena1StubWorkspace(sourcePyFiles, files);
+      if (issue) {
+        return { valid: false, error: issue };
       }
     } else {
-      // Arena 2 requires a multi-folder source layout (e.g., src/ + src/utils/)
-      const sourceDirs = new Set(
-        sourcePyFiles.map((p) => {
-          const idx = p.lastIndexOf('/');
-          return idx > 0 ? p.slice(0, idx) : '';
-        })
-      );
-      if (sourcePyFiles.length < 2 || sourceDirs.size < 2) {
+      const hasSubfolderSource = sourcePyFiles.some((p) => p.split('/').length >= 3);
+      if (sourcePyFiles.length < 2 || !hasSubfolderSource) {
         return {
           valid: false,
-          error:
-            'Arena 2 must span at least 2 Python source files across at least 2 folders (for example "src/main.py" and "src/utils/helpers.py").',
+          error: 'Arena 2 must include both src/pipeline.py and src/utils/helpers.py.',
         };
+      }
+      for (const srcPath of sourcePyFiles) {
+        if (files[srcPath].includes('NotImplementedError')) {
+          return {
+            valid: false,
+            error: `Arena 2 source file "${srcPath}" must contain realistic buggy code, not NotImplementedError.`,
+          };
+        }
       }
     }
 
-    const safeEntry = sanitizeRelativePath(rawEntry);
-    const entryFile = safeEntry && files[safeEntry] ? safeEntry : sourcePyFiles[0];
+    const defaultEntry =
+      arena === 'arena_2_hallucination_lab' ? 'src/pipeline.py' : 'src/solution.py';
+    const entryFile = files[defaultEntry] ? defaultEntry : sourcePyFiles[0];
 
     const rawHints = Array.isArray(record.hints) ? record.hints : [];
     const hints = rawHints
@@ -229,7 +522,7 @@ function validateArenaDraft(
       .slice(0, 4);
 
     if (hints.length === 0) {
-      return { valid: false, error: 'Include 2-3 non-empty Socratic "hints" strings.' };
+      return { valid: false, error: 'Include 2-3 non-empty Socratic hints.' };
     }
 
     const bugSymptom =
@@ -242,10 +535,7 @@ function validateArenaDraft(
         : undefined;
 
     if (arena === 'arena_2_hallucination_lab' && !bugSymptom) {
-      return {
-        valid: false,
-        error: 'Arena 2 requires a non-empty "bugSymptom" describing the failure without spoiling the exact fix.',
-      };
+      return { valid: false, error: 'Arena 2 must include a non-empty "bugSymptom".' };
     }
 
     return {
@@ -258,7 +548,7 @@ function validateArenaDraft(
         folders: deriveFolders(filePaths),
         hints,
         bugSymptom,
-        hallucinationCategory: hallucinationCategory || (arena === 'arena_2_hallucination_lab' ? 'silent_semantic_bug' : undefined),
+        hallucinationCategory,
       },
     };
   } catch (err) {
@@ -303,7 +593,7 @@ async function callProvider(
       },
       body: JSON.stringify({
         model: provider.model,
-        temperature: 0.35,
+        temperature: 0.25,
         messages,
         ...(provider.extraBody || {}),
       }),
@@ -351,26 +641,50 @@ function buildCustomEndpointUrl(rawBase: string): string | null {
   }
 }
 
-function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
-  const groq70b: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
-    ? {
-        id: 'groq',
-        label: 'Groq',
-        url: 'https://api.groq.com/openai/v1/chat/completions',
-        model: 'llama-3.3-70b-versatile',
-        apiKey: env.GROQ_API_KEY.trim(),
-        extraBody: { max_completion_tokens: 2400 },
-      }
-    : null;
+function buildTrustPool(
+  env: Env,
+  selectedModel: string,
+  arena: TargetArena
+): CandidateProvider[] {
+  const strictSchemaFormat = {
+    type: 'json_schema',
+    json_schema: {
+      name: arena === 'arena_2_hallucination_lab' ? 'arena2_lab_draft' : 'arena1_lab_draft',
+      strict: true,
+      schema:
+        arena === 'arena_2_hallucination_lab'
+          ? ARENA_2_STRICT_SCHEMA
+          : ARENA_1_STRICT_SCHEMA,
+    },
+  };
 
-  const groqFast: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
+  const groq20b: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
     ? {
         id: 'groq',
         label: 'Groq',
         url: 'https://api.groq.com/openai/v1/chat/completions',
         model: 'openai/gpt-oss-20b',
         apiKey: env.GROQ_API_KEY.trim(),
-        extraBody: { max_completion_tokens: 2400, reasoning_effort: 'low' },
+        extraBody: {
+          max_completion_tokens: 2800,
+          reasoning_effort: arena === 'arena_2_hallucination_lab' ? 'medium' : 'low',
+          response_format: strictSchemaFormat,
+        },
+      }
+    : null;
+
+  const groq120b: CandidateProvider | null = hasSecret(env.GROQ_API_KEY)
+    ? {
+        id: 'groq',
+        label: 'Groq',
+        url: 'https://api.groq.com/openai/v1/chat/completions',
+        model: 'openai/gpt-oss-120b',
+        apiKey: env.GROQ_API_KEY.trim(),
+        extraBody: {
+          max_completion_tokens: 2800,
+          reasoning_effort: 'low',
+          response_format: strictSchemaFormat,
+        },
       }
     : null;
 
@@ -385,66 +699,66 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
           'X-Title': 'OpenForge AI Arena Generator',
         },
-        extraBody: { max_tokens: 2400 },
+        extraBody: { max_tokens: 2800 },
       }
     : null;
 
   const candidates: CandidateProvider[] = [];
-  if (selectedModel === 'groq:openai/gpt-oss-20b') {
-    if (groqFast) candidates.push(groqFast);
-    if (groq70b) candidates.push(groq70b);
-    if (openRouterFree) candidates.push(openRouterFree);
-    return candidates;
-  }
   if (selectedModel === 'openrouter:openrouter/free') {
     if (openRouterFree) candidates.push(openRouterFree);
-    if (groq70b) candidates.push(groq70b);
-    if (groqFast) candidates.push(groqFast);
+    if (groq20b) candidates.push(groq20b);
+    if (groq120b) candidates.push(groq120b);
+    return candidates;
+  }
+  if (selectedModel === 'groq:openai/gpt-oss-120b') {
+    if (groq120b) candidates.push(groq120b);
+    if (groq20b) candidates.push(groq20b);
+    if (openRouterFree) candidates.push(openRouterFree);
     return candidates;
   }
 
-  // Prefer 70B for structured multi-file Python generation, then fast Groq, then OpenRouter
-  if (groq70b) candidates.push(groq70b);
-  if (groqFast) candidates.push(groqFast);
+  if (groq20b) candidates.push(groq20b);
+  if (groq120b) candidates.push(groq120b);
   if (openRouterFree) candidates.push(openRouterFree);
   return candidates;
 }
 
-function buildSystemPrompt(arena: TargetArena): string {
-  if (arena === 'arena_1_bare_metal') {
-    return [
-      'You are the OpenForge AI Arena 1 Bare-Metal Python Problem Generator.',
-      'Generate a crisp, deterministic Python 3.12 coding problem using standard library only (no third-party packages except optional `pytest.raises` or `pytest.approx`).',
-      'STRICT RULES:',
-      '1. `src/solution.py` MUST contain ONLY function declarations, type annotations, crystal-clear docstrings specifying every edge case, and `raise NotImplementedError("...")`. NEVER include implementation code, loops, or return statements inside `src/solution.py`.',
-      '2. `tests/test_train.py` MUST have 2-3 basic `def test_*():` functions importing from `src.solution`.',
-      '3. `tests/test_hidden_audit.py` MUST have 2-3 rigorous edge-case `def test_*():` functions testing requirements explicitly stated in the docstring.',
-      '4. Every test must be mathematically verified, deterministic, and execute in under 50 milliseconds.',
-      'Respond ONLY with a valid raw JSON object matching this exact schema (no markdown fences, no extra keys):',
-      '{"title":"short title","brief":"2-3 sentence problem brief","entryFile":"src/solution.py","files":{"src/solution.py":"...","tests/test_train.py":"...","tests/test_hidden_audit.py":"..."},"hints":["hint 1","hint 2","hint 3"]}',
-    ].join('\n');
-  }
+const ARENA_1_SYSTEM_PROMPT = [
+  'You are the OpenForge AI Arena 1 (Bare-Metal Python) Challenge Generator.',
+  'Create a compact, deterministic Python 3.12 standard-library coding problem.',
+  'STRICT RULES:',
+  '1. `solutionPy` (mounted at `src/solution.py`): EVERY function and non-`__init__` class method MUST have `raise NotImplementedError("...")` as its ONLY executable body statement. NEVER use `pass` or `return` in target functions (helper Node classes may use `__init__`/`__repr__`).',
+  '2. `trainTestPy` (mounted at `tests/test_train.py`): 2-3 concise public tests importing from `src.solution`.',
+  '3. `hiddenTestPy` (mounted at `tests/test_hidden_edge_cases.py`): 2-3 concise edge-case tests importing from `src.solution`.',
+  '4. Include informative assertions like `assert got == expected, f"got {got}, expected {expected}"`.',
+  '5. Keep each file concise (under 50 lines) and standard-library only.',
+  '6. NEVER use triple-quoted strings (""" or \'\'\') in trainTestPy or hiddenTestPy — use single-line # comments only.',
+  '7. EVERY test function in `trainTestPy` and `hiddenTestPy` MUST call at least one stubbed function/method (0 tests pass before implementation). NEVER use `pytest.raises(Exception)`.',
+  '8. TEST FORMAT: Every test MUST be an unindented top-level zero-argument function `def test_...():` at column 0 (minimum 2 per file). NEVER use `unittest.TestCase`.',
+  'Return JSON with keys: title, brief, solutionPy, trainTestPy, hiddenTestPy, hints.',
+].join('\n');
 
-  return [
-    'You are the OpenForge AI Arena 2 Multi-Folder Hallucination Lab Generator.',
-    'Generate a realistic multi-folder Python 3.12 mini-project containing a plausible AI-generated SILENT SEMANTIC BUG.',
-    'STRICT RULES (VERIFIED AUTOMATICALLY BY PYODIDE):',
-    '1. Include at least TWO Python source files across TWO folders: `src/service.py` (importing from `src.utils.helpers`) and `src/utils/helpers.py`. Use standard library only.',
-    '2. Document the TRUE intended behavior clearly in function docstrings so a careful engineer can diagnose and fix the bug.',
-    '3. Embed a subtle, realistic bug (such as an off-by-one boundary, shallow-copy mutation, wrong tie-breaker, or missing cap) inside the implementation.',
-    '4. CRITICAL INVARIANT: `tests/test_train.py` (2-3 `def test_*():` functions) MUST PASS 100% on your initial buggy code!',
-    '5. CRITICAL INVARIANT: `tests/test_hidden_audit.py` (2-3 `def test_*():` functions) MUST FAIL on your initial buggy code, and MUST PASS once the documented bug is fixed!',
-    '6. Avoid infinite loops or random/time-dependent values. Every test must finish in under 50 milliseconds.',
-    'Respond ONLY with a valid raw JSON object matching this exact schema (no markdown fences, no extra keys):',
-    '{"title":"short title","brief":"2-3 sentence lab mission","bugSymptom":"1-2 sentences describing what breaks in production without spoiling the exact code fix","hallucinationCategory":"short_snake_case_tag","entryFile":"src/utils/helpers.py","files":{"src/utils/helpers.py":"...","src/service.py":"...","tests/test_train.py":"...","tests/test_hidden_audit.py":"..."},"hints":["socratic hint 1","socratic hint 2","socratic hint 3"]}',
-  ].join('\n');
-}
+const ARENA_2_SYSTEM_PROMPT = [
+  'You are the OpenForge AI Arena 2 (Multi-Folder Hallucination Lab) Generator.',
+  'Create a compact multi-folder Python 3.12 standard-library package (`pipelinePy` at `src/pipeline.py` importing from `helpersPy` at `src/utils/helpers.py`) containing ONE deliberate, deterministic silent semantic bug.',
+  'CRITICAL PRE-FLIGHT INVARIANT:',
+  '1. FIRST fill `bugTrigger` with a 1-sentence math trace: state the exact deliberate bug in `helpersPy`, the happy-path input where `trainTestPy` PASSES, and the edge input where the buggy code returns X while the true answer is Y (X != Y).',
+  '2. `trainTestPy` (`tests/test_train.py`, 2-3 tests) MUST 100% PASS on the initial buggy code — keep Train inputs strictly outside the bug trigger condition.',
+  '3. `hiddenTestPy` (`tests/test_hidden_edge_cases.py`, 2-3 tests) MUST FAIL (at least 1 test failing) on the initial buggy code by asserting the exact expected value Y: `assert got == expected, f"got {got}, expected {expected}"`.',
+  '4. Do NOT use NotImplementedError anywhere. Provide non-empty `bugSymptom` and `hallucinationCategory`.',
+  '5. NEVER use triple-quoted strings (""" or \'\'\') in `trainTestPy` or `hiddenTestPy` — use single-line # comments only.',
+  '6. IMPORTS: In `pipelinePy`, always import helpers via `from src.utils.helpers import ...`. In `trainTestPy` and `hiddenTestPy`, ALWAYS import via `from src.pipeline import ...`.',
+  '7. TEST FORMAT: Every test MUST be an unindented top-level zero-argument function `def test_...():` at column 0 (minimum 2 per file). NEVER use `unittest.TestCase`.',
+  'Return JSON with keys: title, brief, bugSymptom, hallucinationCategory, bugTrigger, pipelinePy, helpersPy, trainTestPy, hiddenTestPy, hints.',
+].join('\n');
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let arena: TargetArena = 'arena_1_bare_metal';
-  let topic = 'Sliding Windows';
+  let topic = 'Sliding Window & Two Pointers';
   let difficulty = 'intermediate';
   let selectedModel = 'auto';
+  let curriculumContext: CurriculumContextInput | null = null;
+  let adaptiveRules: string[] = [];
   let repairContext: { previousDraft?: unknown; gateError?: string } | null = null;
 
   try {
@@ -453,20 +767,20 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       topic?: unknown;
       difficulty?: unknown;
       modelId?: unknown;
+      curriculumContext?: {
+        problemArea?: unknown;
+        conceptFocus?: unknown;
+        avoidTitles?: unknown;
+      };
+      adaptiveRules?: unknown;
       repairContext?: { previousDraft?: unknown; gateError?: unknown };
     };
 
-    if (
-      body.arena === 'arena_1_bare_metal' ||
-      body.arena === 'arena_2_hallucination_lab'
-    ) {
-      arena = body.arena;
-    } else {
-      return jsonResponse({ ok: false, error: 'Invalid arena identifier.' }, 400);
+    if (body.arena === 'arena_2_hallucination_lab') {
+      arena = 'arena_2_hallucination_lab';
     }
-
     if (typeof body.topic === 'string' && body.topic.trim()) {
-      topic = body.topic.trim().slice(0, 80);
+      topic = body.topic.trim().slice(0, 120);
     }
     if (
       body.difficulty === 'foundations' ||
@@ -478,6 +792,26 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (typeof body.modelId === 'string' && body.modelId.trim()) {
       selectedModel = body.modelId.trim().slice(0, 100);
     }
+    if (body.curriculumContext && typeof body.curriculumContext === 'object') {
+      const cc = body.curriculumContext;
+      curriculumContext = {
+        problemArea:
+          typeof cc.problemArea === 'string' ? cc.problemArea.trim().slice(0, 260) : undefined,
+        conceptFocus:
+          typeof cc.conceptFocus === 'string' ? cc.conceptFocus.trim().slice(0, 260) : undefined,
+        avoidTitles: Array.isArray(cc.avoidTitles)
+          ? cc.avoidTitles
+              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+              .slice(0, 12)
+          : undefined,
+      };
+    }
+    if (Array.isArray(body.adaptiveRules)) {
+      adaptiveRules = body.adaptiveRules
+        .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        .slice(0, 8)
+        .map((r) => r.trim().slice(0, 220));
+    }
     if (body.repairContext && typeof body.repairContext.gateError === 'string') {
       repairContext = {
         previousDraft: body.repairContext.previousDraft,
@@ -488,7 +822,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return jsonResponse({ ok: false, error: 'Invalid JSON request payload.' }, 400);
   }
 
-  // Optional session-only Learner BYOK via headers (never persisted or logged)
   const byokKey = request.headers.get('X-OpenForge-BYOK-Key')?.trim() || '';
   const byokProvider = request.headers.get('X-OpenForge-BYOK-Provider')?.trim() || '';
   const byokModel = request.headers.get('X-OpenForge-BYOK-Model')?.trim() || '';
@@ -504,9 +837,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           id: 'groq',
           label: 'Groq (BYOK)',
           url: 'https://api.groq.com/openai/v1/chat/completions',
-          model: byokModel || 'llama-3.3-70b-versatile',
+          model: byokModel || 'openai/gpt-oss-20b',
           apiKey: byokKey,
-          extraBody: { max_completion_tokens: 2400 },
+          extraBody: { max_completion_tokens: 2800 },
         },
       ];
     } else if (byokProvider === 'openrouter') {
@@ -521,7 +854,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
             'X-Title': 'OpenForge AI Arena Generator (BYOK)',
           },
-          extraBody: { max_tokens: 2400 },
+          extraBody: { max_tokens: 2800 },
         },
       ];
     } else if (byokProvider === 'custom') {
@@ -539,37 +872,66 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           url: safeUrl,
           model: byokModel,
           apiKey: byokKey,
-          extraBody: { max_tokens: 2400 },
+          extraBody: { max_tokens: 2800 },
         },
       ];
     } else {
       return jsonResponse({ ok: false, error: 'Unsupported BYOK provider.' }, 400);
     }
   } else {
-    candidates = buildTrustPool(env, selectedModel);
+    candidates = buildTrustPool(env, selectedModel, arena);
   }
 
   if (candidates.length === 0) {
     return jsonResponse(
-      {
-        ok: false,
-        code: 'NO_PROVIDERS_CONFIGURED',
-        error: 'No AI providers configured on server.',
-      },
+      { ok: false, code: 'NO_PROVIDERS_CONFIGURED', error: 'No AI providers configured on server.' },
       503
     );
   }
 
-  const systemPrompt = buildSystemPrompt(arena);
+  const systemPrompt =
+    arena === 'arena_2_hallucination_lab' ? ARENA_2_SYSTEM_PROMPT : ARENA_1_SYSTEM_PROMPT;
+
+  const curriculumLines = [
+    curriculumContext?.problemArea
+      ? `Broader Mastery Track: ${curriculumContext.problemArea}`
+      : '',
+    curriculumContext?.conceptFocus
+      ? `Exact Concept / Invariant Focus: ${curriculumContext.conceptFocus}`
+      : '',
+    curriculumContext?.avoidTitles && curriculumContext.avoidTitles.length > 0
+      ? `Generate a FRESH variant — do NOT repeat these prior problem titles: ${curriculumContext.avoidTitles.join(', ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const adaptiveRulesBlock =
+    adaptiveRules.length > 0
+      ? [
+          'LEARNED MONITOR DIRECTIVES (STRICTLY OBEY TO PREVENT RECURRING ERRORS):',
+          ...adaptiveRules.map((rule, idx) => `${idx + 1}. ${rule}`),
+        ].join('\n')
+      : '';
+
   const userPrompt = repairContext
     ? [
-        `Topic: ${topic} | Difficulty: ${difficulty}`,
-        'Your previous generated workspace failed the automated Pyodide Pre-Flight Verification Gate:',
-        `Gate Error: ${repairContext.gateError}`,
-        `Previous Draft JSON: ${JSON.stringify(repairContext.previousDraft).slice(0, 4500)}`,
-        'Fix the workspace cleanly so it satisfies ALL strict invariants (for Arena 2: Train tests MUST pass 100% on the buggy code AND Hidden tests MUST fail on the buggy code). Return ONLY the repaired raw JSON object.',
-      ].join('\n\n')
-    : `Generate a fresh, creative ${difficulty}-level challenge on the topic "${topic}". Double-check all arithmetic and assertions mentally before outputting raw JSON.`;
+        `Sub-Topic: ${topic} | Difficulty: ${difficulty}`,
+        curriculumLines,
+        adaptiveRulesBlock,
+        `Previous draft failed the Pyodide Pre-Flight Gate: ${repairContext.gateError}`,
+        `Previous Draft JSON: ${JSON.stringify(repairContext.previousDraft).slice(0, 3500)}`,
+        'Repair the files so every Pre-Flight Gate invariant passes cleanly.',
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    : [
+        `Generate a fresh ${difficulty}-level challenge for sub-topic "${topic}".`,
+        curriculumLines,
+        adaptiveRulesBlock,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
   const failoverTrace: FailoverTraceItem[] = [];
   const keySource: 'trust_pool' | 'learner_byok' = isByok ? 'learner_byok' : 'trust_pool';
@@ -596,14 +958,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         });
       }
 
-      // Mandatory 1 automatic self-repair retry for schema or stub violations
       const repair = await callProvider(provider, [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
         { role: 'assistant', content: initial.content },
         {
           role: 'user',
-          content: `Your output failed strict validation: ${firstCheck.error}. Repair it immediately and return ONLY the valid raw JSON object with no markdown fences.`,
+          content: `Your output failed validation: ${firstCheck.error}. Repair it immediately.`,
         },
       ]);
 
@@ -624,7 +985,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       failoverTrace.push({
         provider: provider.label,
         model: repair.resolvedModel,
-        reason: `Validation failed after self-repair: ${secondCheck.error}`,
+        reason: `Validation failed after repair: ${secondCheck.error}`,
       });
     } catch (err) {
       failoverTrace.push({
@@ -635,12 +996,18 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
   }
 
+  const traceSummary = failoverTrace
+    .map((t) => `${t.provider}(${t.model}): ${t.reason}`)
+    .join(' | ');
+
   return jsonResponse(
     {
       ok: false,
       code: 'ALL_PROVIDERS_FAILED',
       keySource,
-      error: 'All configured providers failed to generate a valid arena challenge.',
+      error: traceSummary
+        ? `All providers failed — ${traceSummary}`
+        : 'All configured providers failed to generate a valid arena lab.',
       failoverTrace,
     },
     502
