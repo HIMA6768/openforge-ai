@@ -16,6 +16,22 @@ import {
 import { pickFallbackGuardrailChallenge } from '@/arenas/guardrailChallenges';
 import { computeArenaScore, verifyChallengePreflight } from '@/arenas/preflightGate';
 import {
+  clearArenaAdaptiveRules,
+  getAdaptiveRuleStrings,
+  getArenaAdaptiveRules,
+  recordAdaptiveRule,
+  removeAdaptiveRule,
+  type AdaptivePromptRule,
+} from '@/arenas/adaptivePromptLedger';
+import { healWorkspaceDeterministically } from '@/arenas/deterministicHealer';
+import {
+  applyServerRetryAfter,
+  checkClientBudget,
+  getTokenBudgetSnapshot,
+  recordClientTokenUsage,
+  type TokenBudgetSnapshot,
+} from '@/arenas/tokenBudgetLedger';
+import {
   computeWorkspaceHash,
   loadLocalReceipts,
   saveLocalReceipts,
@@ -41,6 +57,13 @@ import type {
   ArenaScoreBreakdown,
   PreflightGateReport,
 } from '@/types/arena';
+import type {
+  ArenaCurriculum,
+  CurriculumArena,
+  CurriculumGenerateContext,
+  CurriculumGuardrailFeedback,
+  CurriculumNode,
+} from '@/types/curriculum';
 import type {
   GuardrailAuditScore,
   GuardrailCategory,
@@ -86,6 +109,15 @@ export interface ToastNotice {
   text: string;
 }
 
+export interface MonitorHealingNotice {
+  arena: CurriculumArena;
+  passes: number;
+  layer: 'deterministic' | 'monitor_agent';
+  diagnosis: string;
+  learnedRule?: string;
+  timestamp: string;
+}
+
 type RecordableTelemetry = Omit<
   TelemetryEvent,
   'id' | 'schemaVersion' | 'sessionId' | 'createdAt'
@@ -120,6 +152,7 @@ interface ArenaGenerateApiSuccess {
 interface ArenaGenerateApiError {
   ok: false;
   error: string;
+  retryAfterSec?: number;
 }
 
 type ArenaGenerateApiResponse = ArenaGenerateApiSuccess | ArenaGenerateApiError;
@@ -148,11 +181,63 @@ interface GuardrailGenerateApiSuccess {
 interface GuardrailGenerateApiError {
   ok: false;
   error: string;
+  retryAfterSec?: number;
 }
 
 type GuardrailGenerateApiResponse =
   | GuardrailGenerateApiSuccess
   | GuardrailGenerateApiError;
+
+interface RawCurriculumNodeApi {
+  subtopic: string;
+  conceptFocus: string;
+  difficulty: ArenaDifficulty;
+  prerequisite: string;
+}
+
+type CurriculumApiResponse =
+  | {
+      ok: true;
+      allowed: false;
+      layer: 'deterministic' | 'llm_classifier';
+      reason: string;
+      suggestedReframes: string[];
+    }
+  | {
+      ok: true;
+      allowed: true;
+      provider: string;
+      model: string;
+      keySource: 'trust_pool' | 'learner_byok';
+      latencyMs: number;
+      normalizedGoal: string;
+      masterySummary: string;
+      nodes: RawCurriculumNodeApi[];
+    }
+  | {
+      ok: false;
+      error: string;
+      retryAfterSec?: number;
+    };
+
+type MonitorApiResponse =
+  | {
+      ok: true;
+      provider: string;
+      model: string;
+      keySource: 'trust_pool' | 'learner_byok';
+      latencyMs: number;
+      diagnosis: string;
+      patchedFiles: Record<string, string>;
+      learnedPromptRule: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      retryAfterSec?: number;
+    };
+
+type CurriculaMap = Partial<Record<CurriculumArena, ArenaCurriculum>>;
 
 interface WorkspaceContextValue {
   darkMode: boolean;
@@ -208,7 +293,8 @@ interface WorkspaceContextValue {
   generateArenaChallenge: (
     arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
     topic: string,
-    difficulty: ArenaDifficulty
+    difficulty: ArenaDifficulty,
+    curriculumContext?: CurriculumGenerateContext
   ) => Promise<boolean>;
   loadFallbackArenaChallenge: (
     arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
@@ -218,13 +304,34 @@ interface WorkspaceContextValue {
   submitArenaSolution: () => Promise<ArenaScoreBreakdown | null>;
   generateGuardrailChallenge: (
     topic: string,
-    difficulty: ArenaDifficulty
+    difficulty: ArenaDifficulty,
+    curriculumContext?: CurriculumGenerateContext
   ) => Promise<boolean>;
   loadFallbackGuardrailChallenge: (
     topic: string,
     difficulty: ArenaDifficulty
   ) => Promise<boolean>;
   submitGuardrailAudit: () => Promise<GuardrailAuditScore | null>;
+  // Unified 3-Arena Open-Ended Curriculum Engine
+  curricula: CurriculaMap;
+  activeCurriculumNodeId: string | null;
+  isBuildingCurriculum: boolean;
+  curriculumGuardrailFeedback: CurriculumGuardrailFeedback | null;
+  clearCurriculumGuardrailFeedback: () => void;
+  buildArenaCurriculum: (
+    arena: CurriculumArena,
+    problemArea: string
+  ) => Promise<boolean>;
+  extendArenaCurriculum: (arena: CurriculumArena) => Promise<boolean>;
+  clearArenaCurriculum: (arena: CurriculumArena) => void;
+  launchCurriculumNode: (arena: CurriculumArena, nodeId: string) => Promise<boolean>;
+  // Autonomous Monitor & Adaptive Prompt Rulebook
+  adaptiveRulesByArena: Record<CurriculumArena, AdaptivePromptRule[]>;
+  lastMonitorHealing: MonitorHealingNotice | null;
+  deleteAdaptiveRule: (arena: CurriculumArena, ruleId: string) => void;
+  resetAdaptiveRules: (arena: CurriculumArena) => void;
+  // Dual-Layer Token Budget & Rate-Limit Governor
+  tokenBudget: TokenBudgetSnapshot;
   returnToSandbox: () => void;
   // Stage 7: Signed Integrity Ledger & Cloud Sync
   receipts: IntegrityReceipt[];
@@ -266,6 +373,7 @@ const MAX_TELEMETRY_EVENTS = 250;
 const MAX_FLIGHT_SNAPSHOTS = 100;
 const MAX_RUN_HISTORY = 25;
 const LEARNER_HANDLE_KEY = 'openforge_learner_handle_v1';
+const CURRICULA_STORAGE_KEY = 'openforge_arena_curricula_v1';
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
@@ -274,6 +382,26 @@ function makeId(prefix: string): string {
     return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
   }
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function loadStoredCurricula(): CurriculaMap {
+  try {
+    const raw = window.localStorage.getItem(CURRICULA_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as CurriculaMap;
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredCurricula(map: CurriculaMap): void {
+  try {
+    window.localStorage.setItem(CURRICULA_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function inferLanguage(filePath: string): string {
@@ -502,7 +630,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
   ]);
 
-  // Stage 4 & Stage 5 Arena State
+  // Arenas 1, 2 & 3 State
   const [arenaMode, setArenaModeState] = useState<ArenaMode>('studio');
   const [activeChallenge, setActiveChallenge] = useState<ArenaChallenge | null>(null);
   const [preflightReport, setPreflightReport] = useState<PreflightGateReport | null>(null);
@@ -517,6 +645,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [isGeneratingArena, setIsGeneratingArena] = useState<boolean>(false);
   const [generationStage, setGenerationStage] = useState<string>('');
   const [generationNotice, setGenerationNotice] = useState<string | null>(null);
+
+  // Unified 3-Arena Open-Ended Curriculum State
+  const [curricula, setCurricula] = useState<CurriculaMap>(() => loadStoredCurricula());
+  const [activeCurriculumNodeId, setActiveCurriculumNodeId] = useState<string | null>(null);
+  const [isBuildingCurriculum, setIsBuildingCurriculum] = useState<boolean>(false);
+  const [curriculumGuardrailFeedback, setCurriculumGuardrailFeedback] =
+    useState<CurriculumGuardrailFeedback | null>(null);
+
+  // Autonomous Monitor & Adaptive Prompt Rulebook State
+  const [adaptiveRulesByArena, setAdaptiveRulesByArena] = useState<
+    Record<CurriculumArena, AdaptivePromptRule[]>
+  >(() => ({
+    arena_1_bare_metal: getArenaAdaptiveRules('arena_1_bare_metal'),
+    arena_2_hallucination_lab: getArenaAdaptiveRules('arena_2_hallucination_lab'),
+    arena_3_guardrails: getArenaAdaptiveRules('arena_3_guardrails'),
+  }));
+  const [lastMonitorHealing, setLastMonitorHealing] =
+    useState<MonitorHealingNotice | null>(null);
 
   // Stage 7: Signed Integrity Ledger & Supabase Cloud Sync State
   const supabaseConfigured = useMemo(() => isSupabaseConfigured(), []);
@@ -546,6 +692,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [byok, setByokState] = useState<ByokConfig>(DEFAULT_BYOK);
   const [toast, setToast] = useState<ToastNotice | null>(null);
 
+  // Dual-Layer Token Budget & Cooldown Governor
+  const isByokActive = byok.enabled && byok.apiKey.trim().length > 0;
+  const [tokenBudget, setTokenBudget] = useState<TokenBudgetSnapshot>(() =>
+    getTokenBudgetSnapshot(false)
+  );
+
+  useEffect(() => {
+    setTokenBudget(getTokenBudgetSnapshot(isByokActive));
+  }, [isByokActive]);
+
+  useEffect(() => {
+    if (isByokActive) return;
+    if (tokenBudget.cooldownRemainingSec <= 0 && tokenBudget.tokensLastMinute <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setTokenBudget(getTokenBudgetSnapshot(false));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isByokActive, tokenBudget.cooldownRemainingSec, tokenBudget.tokensLastMinute]);
+
   const filesRef = useRef<Record<string, VirtualFile>>(files);
   const foldersRef = useRef<string[]>(folders);
   const activeFilePathRef = useRef<string | null>(activeFilePath);
@@ -554,6 +721,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const receiptsRef = useRef<IntegrityReceipt[]>(receipts);
   const telemetryEventsRef = useRef<TelemetryEvent[]>(telemetryEvents);
   const lastRunRef = useRef<ExecutionRunResult | null>(lastRun);
+  const curriculaRef = useRef<CurriculaMap>(curricula);
+  const activeCurriculumNodeIdRef = useRef<string | null>(activeCurriculumNodeId);
 
   useEffect(() => {
     filesRef.current = files;
@@ -587,6 +756,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     lastRunRef.current = lastRun;
   }, [lastRun]);
+
+  useEffect(() => {
+    curriculaRef.current = curricula;
+    saveStoredCurricula(curricula);
+  }, [curricula]);
+
+  useEffect(() => {
+    activeCurriculumNodeIdRef.current = activeCurriculumNodeId;
+  }, [activeCurriculumNodeId]);
 
   const lastCommittedContentRef = useRef<Record<string, string>>(
     toPlainFileMap(INITIAL_VIRTUAL_FILES)
@@ -635,6 +813,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const toggleDarkMode = useCallback(() => {
     setDarkMode((prev) => !prev);
   }, []);
+
+  const deleteAdaptiveRule = useCallback((arena: CurriculumArena, ruleId: string) => {
+    const updated = removeAdaptiveRule(arena, ruleId);
+    setAdaptiveRulesByArena((prev) => ({ ...prev, [arena]: updated }));
+  }, []);
+
+  const resetAdaptiveRules = useCallback(
+    (arena: CurriculumArena) => {
+      clearArenaAdaptiveRules(arena);
+      setAdaptiveRulesByArena((prev) => ({ ...prev, [arena]: [] }));
+      pushToast('warn', 'Cleared learned Monitor directives for this arena.');
+    },
+    [pushToast]
+  );
 
   const setLearnerHandle = useCallback((handle: string) => {
     const cleaned = handle.slice(0, 64);
@@ -1282,7 +1474,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const mountMissionFiles = useCallback(
     (
-      arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab' | 'arena_3_guardrails',
+      arena: CurriculumArena,
       title: string,
       missionId: string,
       entryFile: string,
@@ -1419,14 +1611,62 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return headers;
   }, [byok]);
 
+  const recordCurriculumNodeOutcome = useCallback(
+    (
+      arena: CurriculumArena,
+      nodeId: string | null,
+      score: number,
+      grade: 'S' | 'A' | 'B' | 'C' | 'F',
+      passedAll: boolean,
+      challengeTitle: string
+    ) => {
+      if (!nodeId) return;
+      setCurricula((prev) => {
+        const curr = prev[arena];
+        if (!curr) return prev;
+        const nextNodes = curr.nodes.map((node) => {
+          if (node.id !== nodeId) return node;
+          const prevBest = node.bestScore ?? -1;
+          const improved = score >= prevBest;
+          const nextTitles =
+            challengeTitle && !node.completedTitles.includes(challengeTitle)
+              ? [...node.completedTitles, challengeTitle].slice(-12)
+              : node.completedTitles;
+          return {
+            ...node,
+            attempts: node.attempts + 1,
+            bestScore: improved ? score : node.bestScore,
+            bestGrade: improved ? grade : node.bestGrade,
+            status:
+              passedAll || node.status === 'mastered'
+                ? ('mastered' as const)
+                : ('in_progress' as const),
+            completedTitles: nextTitles,
+          };
+        });
+        return {
+          ...prev,
+          [arena]: {
+            ...curr,
+            nodes: nextNodes,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+      });
+    },
+    []
+  );
+
   const requestArenaDraft = useCallback(
     async (
       arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
       topic: string,
       difficulty: ArenaDifficulty,
+      curriculumContext?: CurriculumGenerateContext,
       repairContext?: { previousDraft: GeneratedApiDraft; gateError: string }
     ): Promise<ArenaGenerateApiResponse> => {
       try {
+        setTokenBudget(recordClientTokenUsage('arena_generate', isByokActive));
         const response = await fetch('/api/arena-generate', {
           method: 'POST',
           headers: buildByokHeaders(),
@@ -1435,11 +1675,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             topic,
             difficulty,
             modelId: selectedModel,
+            curriculumContext,
+            adaptiveRules: getAdaptiveRuleStrings(arena),
             repairContext,
           }),
         });
 
         const payload = (await response.json()) as ArenaGenerateApiResponse;
+        if (response.status === 429 && !payload.ok) {
+          setTokenBudget(applyServerRetryAfter(payload.retryAfterSec ?? 15, isByokActive));
+        }
+
         if (payload.ok) {
           recordTelemetry({
             arena,
@@ -1481,16 +1727,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         };
       }
     },
-    [buildByokHeaders, byok, selectedModel, recordTelemetry]
+    [buildByokHeaders, byok, isByokActive, selectedModel, recordTelemetry]
   );
 
   const requestGuardrailDraft = useCallback(
     async (
       topic: string,
       difficulty: ArenaDifficulty,
+      curriculumContext?: CurriculumGenerateContext,
       repairContext?: { previousDraft: GeneratedGuardrailApiDraft; gateError: string }
     ): Promise<GuardrailGenerateApiResponse> => {
       try {
+        setTokenBudget(recordClientTokenUsage('guardrail_generate', isByokActive));
         const response = await fetch('/api/guardrail-generate', {
           method: 'POST',
           headers: buildByokHeaders(),
@@ -1498,11 +1746,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             topic,
             difficulty,
             modelId: selectedModel,
+            curriculumContext,
+            adaptiveRules: getAdaptiveRuleStrings('arena_3_guardrails'),
             repairContext,
           }),
         });
 
         const payload = (await response.json()) as GuardrailGenerateApiResponse;
+        if (response.status === 429 && !payload.ok) {
+          setTokenBudget(applyServerRetryAfter(payload.retryAfterSec ?? 15, isByokActive));
+        }
+
         if (payload.ok) {
           recordTelemetry({
             arena: 'arena_3_guardrails',
@@ -1544,7 +1798,68 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         };
       }
     },
-    [buildByokHeaders, byok, selectedModel, recordTelemetry]
+    [buildByokHeaders, byok, isByokActive, selectedModel, recordTelemetry]
+  );
+
+  const requestMonitorPatch = useCallback(
+    async (
+      arena: CurriculumArena,
+      topic: string,
+      difficulty: ArenaDifficulty,
+      gateError: string,
+      currentFiles: Record<string, string>,
+      attempt: number
+    ): Promise<MonitorApiResponse> => {
+      try {
+        setTokenBudget(recordClientTokenUsage('arena_monitor', isByokActive));
+        const response = await fetch('/api/arena-monitor', {
+          method: 'POST',
+          headers: buildByokHeaders(),
+          body: JSON.stringify({
+            arena,
+            topic,
+            difficulty,
+            gateError,
+            files: currentFiles,
+            attempt,
+            modelId: selectedModel,
+          }),
+        });
+
+        const payload = (await response.json()) as MonitorApiResponse;
+        if (response.status === 429 && !payload.ok) {
+          setTokenBudget(applyServerRetryAfter(payload.retryAfterSec ?? 15, isByokActive));
+        }
+
+        recordTelemetry({
+          arena,
+          eventType: 'ai_relay_call',
+          mistakeTags: payload.ok ? [] : ['schema_violation'],
+          payload: {
+            provider: payload.ok ? payload.provider : selectedModel,
+            model: payload.ok ? payload.model : selectedModel,
+            keySource: payload.ok
+              ? payload.keySource
+              : byok.enabled
+              ? 'learner_byok'
+              : 'trust_pool',
+            latencyMs: payload.ok ? payload.latencyMs : 0,
+            repaired: true,
+            ok: payload.ok,
+          },
+        });
+        return payload;
+      } catch (err) {
+        return {
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Network error contacting /api/arena-monitor.',
+        };
+      }
+    },
+    [buildByokHeaders, byok, isByokActive, selectedModel, recordTelemetry]
   );
 
   const loadFallbackArenaChallenge = useCallback(
@@ -1556,6 +1871,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (isGeneratingArena || isRunningCode) return false;
       setIsGeneratingArena(true);
       setGenerationNotice(null);
+      setActiveCurriculumNodeId(null);
       setGenerationStage('Verifying offline fallback mission in Pyodide...');
 
       try {
@@ -1576,25 +1892,38 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     async (
       arena: 'arena_1_bare_metal' | 'arena_2_hallucination_lab',
       topic: string,
-      difficulty: ArenaDifficulty
+      difficulty: ArenaDifficulty,
+      curriculumContext?: CurriculumGenerateContext
     ): Promise<boolean> => {
       if (isGeneratingArena || isRunningCode) return false;
 
+      const budgetCheck = checkClientBudget('arena_generate', isByokActive);
+      setTokenBudget(budgetCheck.snapshot);
+      if (!budgetCheck.allowed) {
+        const msg =
+          budgetCheck.reason ||
+          `Wait ${budgetCheck.retryAfterSec}s before generating another lab, or click Offline (0 tokens).`;
+        setGenerationNotice(msg);
+        pushToast('warn', msg);
+        return false;
+      }
+
       setIsGeneratingArena(true);
       setGenerationNotice(null);
+      setLastMonitorHealing(null);
       setGenerationStage(
         arena === 'arena_1_bare_metal'
-          ? 'Synthesizing bare-metal stub challenge via open-weight AI...'
-          : 'Synthesizing multi-folder hallucination lab via open-weight AI...'
+          ? `Synthesizing bare-metal problem for "${topic}"...`
+          : `Synthesizing multi-folder hallucination lab for "${topic}"...`
       );
 
       let fallbackReason = 'Upstream AI providers were unavailable.';
       let totalGateAttempts = 0;
 
       try {
-        const firstApi = await requestArenaDraft(arena, topic, difficulty);
+        const firstApi = await requestArenaDraft(arena, topic, difficulty, curriculumContext);
         if (firstApi.ok) {
-          const candidate1: ArenaChallenge = {
+          let candidate: ArenaChallenge = {
             id: makeId(arena === 'arena_1_bare_metal' ? 'a1' : 'a2'),
             arena,
             title: firstApi.challenge.title,
@@ -1616,59 +1945,116 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             repairedByGate: false,
           };
 
-          setGenerationStage('Running automated Pyodide Pre-Flight Verification Gate...');
+          setGenerationStage('Running Pyodide Pre-Flight Verification Gate...');
           totalGateAttempts = 1;
-          const gate1 = await verifyChallengePreflight(candidate1, 1);
+          let gate = await verifyChallengePreflight(candidate, totalGateAttempts);
 
-          if (gate1.passed) {
-            loadChallengeWorkspace(candidate1, gate1);
-            pushToast('pass', `Pre-Flight Gate passed — ${candidate1.title} ready.`);
+          if (gate.passed) {
+            loadChallengeWorkspace(candidate, gate);
+            pushToast('pass', `Pre-Flight Gate passed — ${candidate.title} ready.`);
             return true;
           }
 
-          fallbackReason = gate1.failureReason || gate1.summary;
-          setGenerationStage('Pre-Flight Gate caught flaw — running targeted AI repair pass...');
+          fallbackReason = gate.failureReason || gate.summary;
 
-          const secondApi = await requestArenaDraft(arena, topic, difficulty, {
-            previousDraft: firstApi.challenge,
-            gateError: fallbackReason,
-          });
+          // Layer 1: Deterministic Zero-Token Browser Healer
+          const detHeal = healWorkspaceDeterministically(arena, candidate.files, fallbackReason);
+          if (detHeal.healed) {
+            setGenerationStage(
+              'Layer 1 Auto-Healer patched mechanical syntax/imports — re-verifying...'
+            );
+            candidate = {
+              ...candidate,
+              files: detHeal.files,
+              repairedByGate: true,
+            };
+            totalGateAttempts += 1;
+            gate = await verifyChallengePreflight(candidate, totalGateAttempts);
+            if (gate.passed) {
+              setLastMonitorHealing({
+                arena,
+                passes: 1,
+                layer: 'deterministic',
+                diagnosis: detHeal.appliedFixes.join('; '),
+                timestamp: new Date().toISOString(),
+              });
+              loadChallengeWorkspace(candidate, gate);
+              pushToast('pass', `Auto-healed locally (0 tokens) — ${candidate.title} ready.`);
+              return true;
+            }
+            fallbackReason = gate.failureReason || gate.summary;
+          }
 
-          if (secondApi.ok) {
-            const candidate2: ArenaChallenge = {
-              id: makeId(arena === 'arena_1_bare_metal' ? 'a1' : 'a2'),
+          // Layer 2: Autonomous Monitor Agent (bounded to 2 self-healing cycles)
+          for (let monitorPass = 1; monitorPass <= 2; monitorPass += 1) {
+            setGenerationStage(
+              `Autonomous Monitor diagnosing & patching workspace (pass ${monitorPass}/2)...`
+            );
+            const prevError = fallbackReason;
+            const monitorRes = await requestMonitorPatch(
               arena,
-              title: secondApi.challenge.title,
               topic,
               difficulty,
-              brief: secondApi.challenge.brief,
-              entryFile: secondApi.challenge.entryFile,
-              folders: secondApi.challenge.folders,
-              files: secondApi.challenge.files,
-              hints: secondApi.challenge.hints,
-              bugSymptom: secondApi.challenge.bugSymptom,
-              hallucinationCategory: secondApi.challenge.hallucinationCategory,
-              source: 'live_ai',
-              provider: secondApi.provider,
-              model: secondApi.model,
-              keySource: secondApi.keySource,
-              latencyMs: secondApi.latencyMs,
-              repairedByAi: secondApi.repaired,
+              prevError,
+              candidate.files,
+              monitorPass
+            );
+
+            if (!monitorRes.ok) {
+              fallbackReason = monitorRes.error;
+              break;
+            }
+
+            const mergedFiles = { ...candidate.files, ...monitorRes.patchedFiles };
+            const safetyHeal = healWorkspaceDeterministically(arena, mergedFiles, prevError);
+            const finalFiles = safetyHeal.healed ? safetyHeal.files : mergedFiles;
+            const nextFolders = Array.from(
+              new Set([
+                ...candidate.folders,
+                ...Object.keys(finalFiles).flatMap(collectAncestorFolders),
+              ])
+            ).sort();
+
+            candidate = {
+              ...candidate,
+              files: finalFiles,
+              folders: nextFolders,
               repairedByGate: true,
             };
 
-            setGenerationStage('Re-verifying repaired mission in Pyodide...');
-            totalGateAttempts = 2;
-            const gate2 = await verifyChallengePreflight(candidate2, 2);
+            setGenerationStage(`Re-verifying Monitor patch ${monitorPass}/2 in Pyodide...`);
+            totalGateAttempts += 1;
+            gate = await verifyChallengePreflight(candidate, totalGateAttempts);
 
-            if (gate2.passed) {
-              loadChallengeWorkspace(candidate2, gate2);
-              pushToast('pass', `Auto-repaired & Gate Verified — ${candidate2.title} ready.`);
+            if (gate.passed) {
+              // Layer 3: Save learned directive to persistent Adaptive Prompt Rulebook
+              if (monitorRes.learnedPromptRule) {
+                const updatedRules = recordAdaptiveRule(
+                  arena,
+                  monitorRes.learnedPromptRule,
+                  prevError,
+                  'monitor_agent'
+                );
+                setAdaptiveRulesByArena((prev) => ({ ...prev, [arena]: updatedRules }));
+              }
+
+              setLastMonitorHealing({
+                arena,
+                passes: monitorPass,
+                layer: 'monitor_agent',
+                diagnosis: monitorRes.diagnosis,
+                learnedRule: monitorRes.learnedPromptRule || undefined,
+                timestamp: new Date().toISOString(),
+              });
+              loadChallengeWorkspace(candidate, gate);
+              pushToast(
+                'pass',
+                `Monitor self-healed in ${monitorPass} pass(es) & saved adaptive prompt rule.`
+              );
               return true;
             }
-            fallbackReason = gate2.failureReason || gate2.summary;
-          } else {
-            fallbackReason = secondApi.error;
+
+            fallbackReason = gate.failureReason || gate.summary;
           }
         } else {
           fallbackReason = firstApi.error;
@@ -1679,7 +2065,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const fallbackReport = await verifyChallengePreflight(fallback, totalGateAttempts + 1);
         loadChallengeWorkspace(fallback, fallbackReport);
         setGenerationNotice(
-          `Loaded pre-verified fallback lab (${fallbackReason}). You can click Generate again anytime.`
+          `Loaded pre-verified fallback lab (${fallbackReason}). You can click Drill Variant anytime.`
         );
         pushToast('warn', `Loaded verified fallback lab: ${fallback.title}`);
         return true;
@@ -1688,7 +2074,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setGenerationStage('');
       }
     },
-    [isGeneratingArena, isRunningCode, requestArenaDraft, loadChallengeWorkspace, pushToast]
+    [
+      isGeneratingArena,
+      isRunningCode,
+      isByokActive,
+      requestArenaDraft,
+      requestMonitorPatch,
+      loadChallengeWorkspace,
+      pushToast,
+    ]
   );
 
   const loadFallbackGuardrailChallenge = useCallback(
@@ -1696,6 +2090,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (isGeneratingArena || isRunningCode) return false;
       setIsGeneratingArena(true);
       setGenerationNotice(null);
+      setActiveCurriculumNodeId(null);
       setGenerationStage('Verifying offline Guardrail lab in Pyodide...');
 
       try {
@@ -1713,20 +2108,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const generateGuardrailChallenge = useCallback(
-    async (topic: string, difficulty: ArenaDifficulty): Promise<boolean> => {
+    async (
+      topic: string,
+      difficulty: ArenaDifficulty,
+      curriculumContext?: CurriculumGenerateContext
+    ): Promise<boolean> => {
       if (isGeneratingArena || isRunningCode) return false;
+
+      const budgetCheck = checkClientBudget('guardrail_generate', isByokActive);
+      setTokenBudget(budgetCheck.snapshot);
+      if (!budgetCheck.allowed) {
+        const msg =
+          budgetCheck.reason ||
+          `Wait ${budgetCheck.retryAfterSec}s before generating another guardrail lab, or click Offline (0 tokens).`;
+        setGenerationNotice(msg);
+        pushToast('warn', msg);
+        return false;
+      }
 
       setIsGeneratingArena(true);
       setGenerationNotice(null);
-      setGenerationStage('Synthesizing Guardrails Engineering Lab via open-weight AI...');
+      setLastMonitorHealing(null);
+      setGenerationStage(`Synthesizing Guardrail Lab for "${topic}"...`);
 
       let fallbackReason = 'Upstream AI providers were unavailable.';
       let totalGateAttempts = 0;
 
       try {
-        const firstApi = await requestGuardrailDraft(topic, difficulty);
+        const firstApi = await requestGuardrailDraft(topic, difficulty, curriculumContext);
         if (firstApi.ok) {
-          const candidate1: GuardrailChallenge = {
+          let candidate: GuardrailChallenge = {
             id: makeId('a3'),
             arena: 'arena_3_guardrails',
             title: firstApi.challenge.title,
@@ -1750,57 +2161,122 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
           setGenerationStage('Running Pyodide Guardrail Pre-Flight Gate...');
           totalGateAttempts = 1;
-          const gate1 = await verifyGuardrailPreflight(candidate1, 1);
+          let gate = await verifyGuardrailPreflight(candidate, totalGateAttempts);
 
-          if (gate1.passed) {
-            loadGuardrailWorkspace(candidate1, gate1);
-            pushToast('pass', `Guardrail Gate passed — ${candidate1.title} ready.`);
+          if (gate.passed) {
+            loadGuardrailWorkspace(candidate, gate);
+            pushToast('pass', `Guardrail Gate passed — ${candidate.title} ready.`);
             return true;
           }
 
-          fallbackReason = gate1.failureReason || gate1.summary;
-          setGenerationStage('Pre-Flight Gate caught flaw — running targeted AI repair pass...');
+          fallbackReason = gate.failureReason || gate.summary;
 
-          const secondApi = await requestGuardrailDraft(topic, difficulty, {
-            previousDraft: firstApi.challenge,
-            gateError: fallbackReason,
-          });
+          // Layer 1: Deterministic Zero-Token Browser Healer
+          const detHeal = healWorkspaceDeterministically(
+            'arena_3_guardrails',
+            candidate.files,
+            fallbackReason
+          );
+          if (detHeal.healed) {
+            setGenerationStage('Layer 1 Auto-Healer patched guardrail workspace — re-verifying...');
+            candidate = {
+              ...candidate,
+              files: detHeal.files,
+              repairedByGate: true,
+            };
+            totalGateAttempts += 1;
+            gate = await verifyGuardrailPreflight(candidate, totalGateAttempts);
+            if (gate.passed) {
+              setLastMonitorHealing({
+                arena: 'arena_3_guardrails',
+                passes: 1,
+                layer: 'deterministic',
+                diagnosis: detHeal.appliedFixes.join('; '),
+                timestamp: new Date().toISOString(),
+              });
+              loadGuardrailWorkspace(candidate, gate);
+              pushToast('pass', `Auto-healed locally (0 tokens) — ${candidate.title} ready.`);
+              return true;
+            }
+            fallbackReason = gate.failureReason || gate.summary;
+          }
 
-          if (secondApi.ok) {
-            const candidate2: GuardrailChallenge = {
-              id: makeId('a3'),
-              arena: 'arena_3_guardrails',
-              title: secondApi.challenge.title,
+          // Layer 2: Autonomous Monitor Agent (bounded to 2 cycles)
+          for (let monitorPass = 1; monitorPass <= 2; monitorPass += 1) {
+            setGenerationStage(
+              `Autonomous Monitor patching guardrail lab (pass ${monitorPass}/2)...`
+            );
+            const prevError = fallbackReason;
+            const monitorRes = await requestMonitorPatch(
+              'arena_3_guardrails',
               topic,
-              category: secondApi.challenge.category,
               difficulty,
-              brief: secondApi.challenge.brief,
-              threatModel: secondApi.challenge.threatModel,
-              entryFile: secondApi.challenge.entryFile,
-              folders: secondApi.challenge.folders,
-              files: secondApi.challenge.files,
-              hints: secondApi.challenge.hints,
-              source: 'live_ai',
-              provider: secondApi.provider,
-              model: secondApi.model,
-              keySource: secondApi.keySource,
-              latencyMs: secondApi.latencyMs,
-              repairedByAi: secondApi.repaired,
+              prevError,
+              candidate.files,
+              monitorPass
+            );
+
+            if (!monitorRes.ok) {
+              fallbackReason = monitorRes.error;
+              break;
+            }
+
+            const mergedFiles = { ...candidate.files, ...monitorRes.patchedFiles };
+            const safetyHeal = healWorkspaceDeterministically(
+              'arena_3_guardrails',
+              mergedFiles,
+              prevError
+            );
+            const finalFiles = safetyHeal.healed ? safetyHeal.files : mergedFiles;
+            const nextFolders = Array.from(
+              new Set([
+                ...candidate.folders,
+                ...Object.keys(finalFiles).flatMap(collectAncestorFolders),
+              ])
+            ).sort();
+
+            candidate = {
+              ...candidate,
+              files: finalFiles,
+              folders: nextFolders,
               repairedByGate: true,
             };
 
-            setGenerationStage('Re-verifying repaired guardrail lab in Pyodide...');
-            totalGateAttempts = 2;
-            const gate2 = await verifyGuardrailPreflight(candidate2, 2);
+            setGenerationStage(`Re-verifying Monitor patch ${monitorPass}/2 in Pyodide...`);
+            totalGateAttempts += 1;
+            gate = await verifyGuardrailPreflight(candidate, totalGateAttempts);
 
-            if (gate2.passed) {
-              loadGuardrailWorkspace(candidate2, gate2);
-              pushToast('pass', `Auto-repaired & Gate Verified — ${candidate2.title} ready.`);
+            if (gate.passed) {
+              if (monitorRes.learnedPromptRule) {
+                const updatedRules = recordAdaptiveRule(
+                  'arena_3_guardrails',
+                  monitorRes.learnedPromptRule,
+                  prevError,
+                  'monitor_agent'
+                );
+                setAdaptiveRulesByArena((prev) => ({
+                  ...prev,
+                  arena_3_guardrails: updatedRules,
+                }));
+              }
+
+              setLastMonitorHealing({
+                arena: 'arena_3_guardrails',
+                passes: monitorPass,
+                layer: 'monitor_agent',
+                diagnosis: monitorRes.diagnosis,
+                learnedRule: monitorRes.learnedPromptRule || undefined,
+                timestamp: new Date().toISOString(),
+              });
+              loadGuardrailWorkspace(candidate, gate);
+              pushToast(
+                'pass',
+                `Monitor self-healed in ${monitorPass} pass(es) & saved adaptive prompt rule.`
+              );
               return true;
             }
-            fallbackReason = gate2.failureReason || gate2.summary;
-          } else {
-            fallbackReason = secondApi.error;
+
+            fallbackReason = gate.failureReason || gate.summary;
           }
         } else {
           fallbackReason = firstApi.error;
@@ -1811,7 +2287,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         const fallbackReport = await verifyGuardrailPreflight(fallback, totalGateAttempts + 1);
         loadGuardrailWorkspace(fallback, fallbackReport);
         setGenerationNotice(
-          `Loaded pre-verified guardrail lab (${fallbackReason}). You can click Generate again anytime.`
+          `Loaded pre-verified guardrail lab (${fallbackReason}). You can click Drill Variant anytime.`
         );
         pushToast('warn', `Loaded verified guardrail lab: ${fallback.title}`);
         return true;
@@ -1820,7 +2296,291 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setGenerationStage('');
       }
     },
-    [isGeneratingArena, isRunningCode, requestGuardrailDraft, loadGuardrailWorkspace, pushToast]
+    [
+      isGeneratingArena,
+      isRunningCode,
+      isByokActive,
+      requestGuardrailDraft,
+      requestMonitorPatch,
+      loadGuardrailWorkspace,
+      pushToast,
+    ]
+  );
+
+  // Unified 3-Arena Curriculum Actions
+  const clearCurriculumGuardrailFeedback = useCallback(() => {
+    setCurriculumGuardrailFeedback(null);
+  }, []);
+
+  const buildArenaCurriculum = useCallback(
+    async (arena: CurriculumArena, rawProblemArea: string): Promise<boolean> => {
+      const problemArea = rawProblemArea.trim();
+      if (!problemArea || isBuildingCurriculum || isGeneratingArena) return false;
+
+      const budgetCheck = checkClientBudget('curriculum', isByokActive);
+      setTokenBudget(budgetCheck.snapshot);
+      if (!budgetCheck.allowed) {
+        pushToast(
+          'warn',
+          budgetCheck.reason || `Wait ${budgetCheck.retryAfterSec}s before building another syllabus.`
+        );
+        return false;
+      }
+
+      setIsBuildingCurriculum(true);
+      setCurriculumGuardrailFeedback(null);
+      setGenerationNotice(null);
+
+      try {
+        setTokenBudget(recordClientTokenUsage('curriculum', isByokActive));
+        const response = await fetch('/api/arena-curriculum', {
+          method: 'POST',
+          headers: buildByokHeaders(),
+          body: JSON.stringify({
+            arena,
+            problemArea,
+            mode: 'create',
+            modelId: selectedModel,
+          }),
+        });
+
+        const payload = (await response.json()) as CurriculumApiResponse;
+        if (response.status === 429 && !payload.ok) {
+          setTokenBudget(applyServerRetryAfter(payload.retryAfterSec ?? 15, isByokActive));
+        }
+
+        if (!payload.ok) {
+          pushToast('fail', payload.error || 'Failed to deduce mastery syllabus.');
+          return false;
+        }
+
+        if (!payload.allowed) {
+          setCurriculumGuardrailFeedback({
+            allowed: false,
+            reason: payload.reason,
+            suggestedReframes: payload.suggestedReframes,
+            layer: payload.layer,
+          });
+          pushToast('warn', 'Scope guardrail blocked off-task prompt.');
+          return false;
+        }
+
+        const now = new Date().toISOString();
+        const nodes: CurriculumNode[] = payload.nodes.map((item, idx) => ({
+          id: makeId('node'),
+          order: idx + 1,
+          subtopic: item.subtopic,
+          conceptFocus: item.conceptFocus,
+          difficulty: item.difficulty,
+          prerequisite: item.prerequisite,
+          status: 'pending',
+          attempts: 0,
+          bestScore: null,
+          bestGrade: null,
+          completedTitles: [],
+        }));
+
+        const nextCurriculum: ArenaCurriculum = {
+          id: makeId('curr'),
+          arena,
+          problemArea,
+          normalizedGoal: payload.normalizedGoal,
+          masterySummary: payload.masterySummary,
+          nodes,
+          provider: payload.provider,
+          model: payload.model,
+          keySource: payload.keySource,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        setCurricula((prev) => ({ ...prev, [arena]: nextCurriculum }));
+        setActiveCurriculumNodeId(null);
+
+        recordTelemetry({
+          arena,
+          eventType: 'ai_relay_call',
+          mistakeTags: [],
+          payload: {
+            provider: payload.provider,
+            model: payload.model,
+            keySource: payload.keySource,
+            latencyMs: payload.latencyMs,
+            repaired: false,
+            ok: true,
+          },
+        });
+
+        pushToast(
+          'pass',
+          `Deduced ${nodes.length}-node mastery syllabus for "${payload.normalizedGoal}".`
+        );
+        return true;
+      } catch (err) {
+        pushToast(
+          'fail',
+          err instanceof Error ? err.message : 'Network error contacting /api/arena-curriculum.'
+        );
+        return false;
+      } finally {
+        setIsBuildingCurriculum(false);
+      }
+    },
+    [
+      isBuildingCurriculum,
+      isGeneratingArena,
+      isByokActive,
+      buildByokHeaders,
+      selectedModel,
+      recordTelemetry,
+      pushToast,
+    ]
+  );
+
+  const extendArenaCurriculum = useCallback(
+    async (arena: CurriculumArena): Promise<boolean> => {
+      const existing = curriculaRef.current[arena];
+      if (!existing || isBuildingCurriculum || isGeneratingArena) return false;
+
+      const budgetCheck = checkClientBudget('curriculum', isByokActive);
+      setTokenBudget(budgetCheck.snapshot);
+      if (!budgetCheck.allowed) {
+        pushToast(
+          'warn',
+          budgetCheck.reason || `Wait ${budgetCheck.retryAfterSec}s before extending the syllabus.`
+        );
+        return false;
+      }
+
+      setIsBuildingCurriculum(true);
+      setCurriculumGuardrailFeedback(null);
+
+      try {
+        setTokenBudget(recordClientTokenUsage('curriculum', isByokActive));
+        const response = await fetch('/api/arena-curriculum', {
+          method: 'POST',
+          headers: buildByokHeaders(),
+          body: JSON.stringify({
+            arena,
+            problemArea: existing.problemArea,
+            mode: 'extend',
+            existingSubtopics: existing.nodes.map((n) => n.subtopic),
+            modelId: selectedModel,
+          }),
+        });
+
+        const payload = (await response.json()) as CurriculumApiResponse;
+        if (response.status === 429 && !payload.ok) {
+          setTokenBudget(applyServerRetryAfter(payload.retryAfterSec ?? 15, isByokActive));
+        }
+
+        if (!payload.ok || !payload.allowed) {
+          pushToast('warn', 'Could not extend syllabus right now — try again in a moment.');
+          return false;
+        }
+
+        const startOrder = existing.nodes.length + 1;
+        const addedNodes: CurriculumNode[] = payload.nodes.map((item, idx) => ({
+          id: makeId('node'),
+          order: startOrder + idx,
+          subtopic: item.subtopic,
+          conceptFocus: item.conceptFocus,
+          difficulty: item.difficulty,
+          prerequisite: item.prerequisite,
+          status: 'pending',
+          attempts: 0,
+          bestScore: null,
+          bestGrade: null,
+          completedTitles: [],
+        }));
+
+        setCurricula((prev) => {
+          const current = prev[arena];
+          if (!current) return prev;
+          return {
+            ...prev,
+            [arena]: {
+              ...current,
+              nodes: [...current.nodes, ...addedNodes],
+              updatedAt: new Date().toISOString(),
+            },
+          };
+        });
+
+        pushToast('pass', `Extended syllabus with ${addedNodes.length} deeper nodes.`);
+        return true;
+      } catch (err) {
+        pushToast(
+          'fail',
+          err instanceof Error ? err.message : 'Network error extending curriculum.'
+        );
+        return false;
+      } finally {
+        setIsBuildingCurriculum(false);
+      }
+    },
+    [
+      isBuildingCurriculum,
+      isGeneratingArena,
+      isByokActive,
+      buildByokHeaders,
+      selectedModel,
+      pushToast,
+    ]
+  );
+
+  const clearArenaCurriculum = useCallback(
+    (arena: CurriculumArena) => {
+      setCurricula((prev) => {
+        const next = { ...prev };
+        delete next[arena];
+        return next;
+      });
+      setActiveCurriculumNodeId(null);
+      setCurriculumGuardrailFeedback(null);
+      pushToast('warn', 'Cleared mastery track — enter a new problem area anytime.');
+    },
+    [pushToast]
+  );
+
+  const launchCurriculumNode = useCallback(
+    async (arena: CurriculumArena, nodeId: string): Promise<boolean> => {
+      const curr = curriculaRef.current[arena];
+      if (!curr) return false;
+      const node = curr.nodes.find((n) => n.id === nodeId);
+      if (!node) return false;
+
+      setActiveCurriculumNodeId(node.id);
+      activeCurriculumNodeIdRef.current = node.id;
+
+      setCurricula((prev) => {
+        const current = prev[arena];
+        if (!current) return prev;
+        return {
+          ...prev,
+          [arena]: {
+            ...current,
+            nodes: current.nodes.map((n) =>
+              n.id === node.id && n.status === 'pending'
+                ? { ...n, status: 'in_progress' as const }
+                : n
+            ),
+          },
+        };
+      });
+
+      const ctx: CurriculumGenerateContext = {
+        problemArea: curr.normalizedGoal || curr.problemArea,
+        conceptFocus: node.conceptFocus,
+        avoidTitles: node.completedTitles,
+      };
+
+      if (arena === 'arena_3_guardrails') {
+        return generateGuardrailChallenge(node.subtopic, node.difficulty, ctx);
+      }
+      return generateArenaChallenge(arena, node.subtopic, node.difficulty, ctx);
+    },
+    [generateArenaChallenge, generateGuardrailChallenge]
   );
 
   const submitArenaSolution = useCallback(async (): Promise<ArenaScoreBreakdown | null> => {
@@ -1833,12 +2593,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const score = computeArenaScore(activeChallenge, result, nextAttempts);
     setArenaScore(score);
 
+    recordCurriculumNodeOutcome(
+      activeChallenge.arena,
+      activeCurriculumNodeIdRef.current,
+      score.totalScore,
+      score.grade,
+      score.passedAll,
+      activeChallenge.title
+    );
+
     pushToast(
       score.passedAll ? 'pass' : result.timedOut ? 'warn' : 'fail',
       `Grade ${score.grade} (${score.totalScore}/100) — Train ${score.trainPassed}/${score.trainTotal}, Hidden ${score.hiddenPassed}/${score.hiddenTotal}`
     );
     return score;
-  }, [activeChallenge, isRunningCode, isGeneratingArena, runTests, pushToast]);
+  }, [
+    activeChallenge,
+    isRunningCode,
+    isGeneratingArena,
+    runTests,
+    recordCurriculumNodeOutcome,
+    pushToast,
+  ]);
 
   const submitGuardrailAudit = useCallback(async (): Promise<GuardrailAuditScore | null> => {
     if (!activeGuardrailChallenge || isRunningCode || isGeneratingArena) return null;
@@ -1849,6 +2625,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const result = await runTests('all');
     const audit = computeGuardrailAuditScore(activeGuardrailChallenge, result, nextAttempts);
     setGuardrailAuditScore(audit);
+
+    recordCurriculumNodeOutcome(
+      'arena_3_guardrails',
+      activeCurriculumNodeIdRef.current,
+      audit.totalScore,
+      audit.grade,
+      audit.passedAll,
+      activeGuardrailChallenge.title
+    );
 
     recordTelemetry({
       arena: 'arena_3_guardrails',
@@ -1875,6 +2660,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     isRunningCode,
     isGeneratingArena,
     runTests,
+    recordCurriculumNodeOutcome,
     recordTelemetry,
     pushToast,
   ]);
@@ -1920,7 +2706,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
 
     if (!claimBase) {
-      pushToast('warn', 'Run Submit & Score (or Run Guardrail Audit) in an Arena before sealing a receipt.');
+      pushToast(
+        'warn',
+        'Run Submit & Score (or Run Guardrail Audit) in an Arena before sealing a receipt.'
+      );
       return null;
     }
 
@@ -1991,7 +2780,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setCloudSyncMessage('Syncing receipts and telemetry with Supabase...');
 
     try {
-      // Push any unsynced local receipts
       for (const item of receiptsRef.current) {
         if (!item.syncedToCloud) {
           const res = await pushReceiptToCloud(cloudUser, item);
@@ -2004,7 +2792,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Pull merged receipts from Supabase
       const pulled = await pullReceiptsFromCloud(cloudUser);
       if (!pulled.ok) {
         setCloudSyncStatus('error');
@@ -2019,7 +2806,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       );
       setReceipts(merged);
 
-      // Upsert current session telemetry snapshot
       const profile = buildWeaknessProfile(telemetryEventsRef.current, lastRunRef.current);
       const teleRes = await pushTelemetrySnapshotToCloud(
         cloudUser,
@@ -2124,8 +2910,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setActiveGuardrailChallenge(null);
     setGuardrailPreflight(null);
     setGuardrailAuditScore(null);
+    setActiveCurriculumNodeId(null);
     setArenaAttempts(0);
     setGenerationNotice(null);
+    setLastMonitorHealing(null);
+    setCurriculumGuardrailFeedback(null);
     setLastRun(null);
 
     setFlightSnapshots([
@@ -2149,6 +2938,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       arenaModeRef.current = mode;
       setArenaModeState(mode);
       setGenerationNotice(null);
+      setCurriculumGuardrailFeedback(null);
 
       if (mode === 'studio') {
         if (activeChallenge || activeGuardrailChallenge) {
@@ -2164,6 +2954,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           setArenaScore(null);
           setArenaAttempts(0);
           arenaAttemptsRef.current = 0;
+          setActiveCurriculumNodeId(null);
         }
       } else {
         if (activeGuardrailChallenge) {
@@ -2172,6 +2963,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           setGuardrailAuditScore(null);
           setArenaAttempts(0);
           arenaAttemptsRef.current = 0;
+          setActiveCurriculumNodeId(null);
         }
         if (activeChallenge && activeChallenge.arena !== mode) {
           setActiveChallenge(null);
@@ -2179,6 +2971,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           setArenaScore(null);
           setArenaAttempts(0);
           arenaAttemptsRef.current = 0;
+          setActiveCurriculumNodeId(null);
         }
       }
 
@@ -2261,6 +3054,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       generateGuardrailChallenge,
       loadFallbackGuardrailChallenge,
       submitGuardrailAudit,
+      curricula,
+      activeCurriculumNodeId,
+      isBuildingCurriculum,
+      curriculumGuardrailFeedback,
+      clearCurriculumGuardrailFeedback,
+      buildArenaCurriculum,
+      extendArenaCurriculum,
+      clearArenaCurriculum,
+      launchCurriculumNode,
+      adaptiveRulesByArena,
+      lastMonitorHealing,
+      deleteAdaptiveRule,
+      resetAdaptiveRules,
+      tokenBudget,
       returnToSandbox,
       receipts,
       isSigningReceipt,
@@ -2306,6 +3113,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setActiveTab,
       focusPanel,
       maximizedPanel,
+      setMaximizedPanel,
       telemetryEvents,
       recordTelemetry,
       clearTelemetry,
@@ -2337,6 +3145,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       generateGuardrailChallenge,
       loadFallbackGuardrailChallenge,
       submitGuardrailAudit,
+      curricula,
+      activeCurriculumNodeId,
+      isBuildingCurriculum,
+      curriculumGuardrailFeedback,
+      clearCurriculumGuardrailFeedback,
+      buildArenaCurriculum,
+      extendArenaCurriculum,
+      clearArenaCurriculum,
+      launchCurriculumNode,
+      adaptiveRulesByArena,
+      lastMonitorHealing,
+      deleteAdaptiveRule,
+      resetAdaptiveRules,
+      tokenBudget,
       returnToSandbox,
       receipts,
       isSigningReceipt,

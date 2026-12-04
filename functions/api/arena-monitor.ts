@@ -1,3 +1,4 @@
+import { buildRateLimitResponse, checkTrustPoolRateLimit } from './_rateLimit';
 interface Env {
   GROQ_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
@@ -453,6 +454,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const byokBaseUrl = request.headers.get('X-OpenForge-BYOK-BaseUrl')?.trim() || '';
 
   const isByok = byokKey.length > 0;
+  const rateCheck = checkTrustPoolRateLimit(request, 'arena_monitor', isByok);
+    if (!rateCheck.allowed) {
+    return buildRateLimitResponse(rateCheck);
+    }
   let candidates: CandidateProvider[] = [];
 
   if (isByok) {
