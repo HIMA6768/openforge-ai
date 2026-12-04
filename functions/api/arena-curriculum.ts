@@ -201,7 +201,7 @@ function buildSystemPrompt(arena: CurriculumArena, mode: 'create' | 'extend'): s
       : 'Deduce a near-extensive, ordered mastery syllabus of 8 to 10 progressive sub-topics moving from foundations -> intermediate -> hard -> synthesis.';
 
   return [
-    'You are the OpenForge AI Curriculum Architect & Scope Guardrail.',
+    'You are the Nikash Tarka Curriculum Architect & Scope Guardrail.',
     `Target Arena: ${arenaMission}`,
     'SCOPE GUARDRAIL RULES:',
     '1. Approve (`"allowed": true`) ONLY if the learner request is a legitimate software engineering, CS, algorithms, debugging, data-processing, or AI-safety guardrail topic solvable in pure Python 3.12 standard library (Pyodide WebAssembly).',
@@ -425,7 +425,7 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
         apiKey: env.OPENROUTER_API_KEY.trim(),
         extraHeaders: {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
-          'X-Title': 'OpenForge AI Curriculum Architect',
+          'X-Title': 'Nikash Tarka Curriculum Architect',
         },
         extraBody: { max_tokens: 2200 },
       }
@@ -535,7 +535,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           apiKey: byokKey,
           extraHeaders: {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
-            'X-Title': 'OpenForge AI Curriculum Architect (BYOK)',
+            'X-Title': 'Nikash Tarka Curriculum Architect (BYOK)',
           },
           extraBody: { max_tokens: 2200 },
         },

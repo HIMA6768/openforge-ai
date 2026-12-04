@@ -36,7 +36,7 @@ interface ChatCompletionResponse {
 }
 
 const SYSTEM_PROMPT = [
-  'You are the OpenForge AI Layer-1 Diagnostics Engine.',
+  'You are the Nikash Tarka Layer-1 Diagnostics Engine.',
   'Respond ONLY with a valid JSON object matching this exact schema:',
   '{"message":"short 1-2 sentence answer to the user prompt","readinessCheck":"1 short sentence confirming the open-weight relay is healthy","tip":"1 concise coding habit tip"}',
   'Do not wrap the JSON in markdown code fences. Do not add extra keys.',
@@ -171,7 +171,7 @@ async function callOpenAICompatible(
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let userPrompt =
-    'Confirm OpenForge AI relay connectivity and share one clean Python debugging tip.';
+    'Confirm Nikash Tarka relay connectivity and share one clean Python debugging tip.';
 
   try {
     const body = (await request.json()) as { prompt?: unknown };
@@ -212,7 +212,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       apiKey: env.OPENROUTER_API_KEY,
       extraHeaders: {
         'HTTP-Referer': 'https://openforge-ai.pages.dev',
-        'X-Title': 'OpenForge AI Stage 1 Relay',
+        'X-Title': 'Nikash Tarka Stage 1 Relay',
       },
       extraBody: {
         max_tokens: 1024,

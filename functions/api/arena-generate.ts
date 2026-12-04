@@ -698,7 +698,7 @@ function buildTrustPool(
         apiKey: env.OPENROUTER_API_KEY.trim(),
         extraHeaders: {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
-          'X-Title': 'OpenForge AI Arena Generator',
+          'X-Title': 'Nikash Tarka Arena Generator',
         },
         extraBody: { max_tokens: 2800 },
       }
@@ -725,7 +725,7 @@ function buildTrustPool(
 }
 
 const ARENA_1_SYSTEM_PROMPT = [
-  'You are the OpenForge AI Arena 1 (Bare-Metal Python) Challenge Generator.',
+  'You are the Nikash Tarka Arena 1 (Bare-Metal Python) Challenge Generator.',
   'Create a compact, deterministic Python 3.12 standard-library coding problem.',
   'STRICT RULES:',
   '1. `solutionPy` (mounted at `src/solution.py`): EVERY function and non-`__init__` class method MUST have `raise NotImplementedError("...")` as its ONLY executable body statement. NEVER use `pass` or `return` in target functions (helper Node classes may use `__init__`/`__repr__`).',
@@ -740,7 +740,7 @@ const ARENA_1_SYSTEM_PROMPT = [
 ].join('\n');
 
 const ARENA_2_SYSTEM_PROMPT = [
-  'You are the OpenForge AI Arena 2 (Multi-Folder Hallucination Lab) Generator.',
+  'You are the Nikash Tarka Arena 2 (Multi-Folder Hallucination Lab) Generator.',
   'Create a compact multi-folder Python 3.12 standard-library package (`pipelinePy` at `src/pipeline.py` importing from `helpersPy` at `src/utils/helpers.py`) containing ONE deliberate, deterministic silent semantic bug.',
   'CRITICAL PRE-FLIGHT INVARIANT:',
   '1. FIRST fill `bugTrigger` with a 1-sentence math trace: state the exact deliberate bug in `helpersPy`, the happy-path input where `trainTestPy` PASSES, and the edge input where the buggy code returns X while the true answer is Y (X != Y).',
@@ -857,7 +857,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           apiKey: byokKey,
           extraHeaders: {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
-            'X-Title': 'OpenForge AI Arena Generator (BYOK)',
+            'X-Title': 'Nikash Tarka Arena Generator (BYOK)',
           },
           extraBody: { max_tokens: 2800 },
         },

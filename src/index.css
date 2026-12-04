@@ -32,3 +32,52 @@
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.45);
 }
+
+/* Nikash Tarka — Bengal Heritage Studio Palette */
+.nikash-studio {
+  --nk-terracotta: #d94e2a;
+  --nk-marigold: #f59e0b;
+  --nk-teal: #14b8a6;
+}
+
+/* Light Mode (Kora Khadi) warm surfaces & subtle terracotta borders */
+html:not(.dark) .nikash-studio .bg-slate-50,
+html:not(.dark) .nikash-studio .bg-slate-50\/70,
+html:not(.dark) .nikash-studio .bg-slate-100 {
+  background-color: #f5efe2 !important;
+}
+
+html:not(.dark) .nikash-studio .border-slate-200 {
+  border-color: rgba(120, 53, 15, 0.14) !important;
+}
+
+/* Terracotta & Marigold focus ring + selection across Studio inputs */
+.nikash-studio ::selection {
+  background-color: rgba(217, 78, 42, 0.22);
+}
+
+.nikash-studio input:focus,
+.nikash-studio textarea:focus,
+.nikash-studio select:focus {
+  border-color: #d94e2a !important;
+  outline: none;
+}
+
+/* Slim themed scrollbars inside Studio panels */
+.nikash-studio ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.nikash-studio ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.nikash-studio ::-webkit-scrollbar-thumb {
+  background: rgba(217, 78, 42, 0.35);
+  border-radius: 9999px;
+}
+
+.dark .nikash-studio ::-webkit-scrollbar-thumb {
+  background: rgba(245, 158, 11, 0.28);
+}

@@ -669,7 +669,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [receipts, setReceipts] = useState<IntegrityReceipt[]>(() => loadLocalReceipts());
   const [isSigningReceipt, setIsSigningReceipt] = useState<boolean>(false);
   const [learnerHandle, setLearnerHandleState] = useState<string>(() => {
-    return window.localStorage.getItem(LEARNER_HANDLE_KEY) || 'openforge-engineer';
+    return window.localStorage.getItem(LEARNER_HANDLE_KEY) || 'nikash-engineer';
   });
   const [cloudUser, setCloudUser] = useState<CloudSessionUser | null>(() =>
     loadStoredCloudSession()
@@ -2674,7 +2674,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (activeChallenge && arenaScore) {
       claimBase = {
         sessionId,
-        learnerHandle: learnerHandle.trim() || cloudUser?.email || 'openforge-engineer',
+        learnerHandle: learnerHandle.trim() || cloudUser?.email || 'nikash-engineer',
         arena: activeChallenge.arena,
         challengeId: activeChallenge.id,
         challengeTitle: activeChallenge.title,
@@ -2690,7 +2690,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } else if (activeGuardrailChallenge && guardrailAuditScore) {
       claimBase = {
         sessionId,
-        learnerHandle: learnerHandle.trim() || cloudUser?.email || 'openforge-engineer',
+        learnerHandle: learnerHandle.trim() || cloudUser?.email || 'nikash-engineer',
         arena: 'arena_3_guardrails',
         challengeId: activeGuardrailChallenge.id,
         challengeTitle: activeGuardrailChallenge.title,

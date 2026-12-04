@@ -224,7 +224,7 @@ export const INITIAL_VIRTUAL_FILES: Record<string, VirtualFile> = {
     language: 'python',
     dirty: false,
     updatedAt: NOW,
-    content: `"""OpenForge AI — Stage 7 Verified AI Engineering Studio."""
+    content: `"""Nikash Tarka — Stage 7 Verified AI Engineering Studio."""
 
 from src.utils.validators import ensure_non_empty
 
@@ -305,7 +305,7 @@ def test_empty_input_raises() -> None:
     language: 'markdown',
     dirty: false,
     updatedAt: NOW,
-    content: `# OpenForge AI — Stage 7 Verified Engineering Studio
+    content: `# Nikash Tarka — Stage 7 Verified Engineering Studio
 
 - **Pyodide WebAssembly Sandbox ($0 Compute):** Multi-folder Python execution with a 5-second infinite-loop kill switch.
 - **Arenas 1–3:** Bare-Metal Coding, Pre-Flight Verified Hallucination Labs, and Guardrails Engineering Labs.

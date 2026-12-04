@@ -160,7 +160,7 @@ function arenaInvariantSummary(arena: CurriculumArena): string {
 
 function buildMonitorSystemPrompt(arena: CurriculumArena): string {
   return [
-    'You are the OpenForge AI Autonomous Pre-Flight Monitor & Self-Healing Agent.',
+    'You are the Nikash Tarka Autonomous Pre-Flight Monitor & Self-Healing Agent.',
     'A generated Python challenge failed the Pyodide Pre-Flight Verification Gate.',
     arenaInvariantSummary(arena),
     'YOUR JOB:',
@@ -371,7 +371,7 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
         apiKey: env.OPENROUTER_API_KEY.trim(),
         extraHeaders: {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
-          'X-Title': 'OpenForge AI Pre-Flight Monitor',
+          'X-Title': 'Nikash Tarka Pre-Flight Monitor',
         },
         extraBody: { max_tokens: 2800 },
       }
@@ -482,7 +482,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           apiKey: byokKey,
           extraHeaders: {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
-            'X-Title': 'OpenForge AI Pre-Flight Monitor (BYOK)',
+            'X-Title': 'Nikash Tarka Pre-Flight Monitor (BYOK)',
           },
           extraBody: { max_tokens: 2800 },
         },

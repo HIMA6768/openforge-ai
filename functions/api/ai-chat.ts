@@ -35,7 +35,7 @@ interface ChatCompletionResponse {
 }
 
 const STUDIO_SYSTEM_PROMPT = [
-  'You are the OpenForge AI Layer-1 Studio Assistant for Python learners.',
+  'You are the Nikash Tarka Layer-1 Studio Assistant for Python learners.',
   'Be concise, technically accurate, and never invent code behavior.',
   'Respond ONLY with a valid raw JSON object matching this exact schema:',
   '{"summary":"1-3 concise sentences answering the learner directly","findings":["short observation 1","short observation 2"],"nextAction":"1 concrete coding step to try next"}',
@@ -234,7 +234,7 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
         apiKey: env.OPENROUTER_API_KEY.trim(),
         extraHeaders: {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
-          'X-Title': 'OpenForge AI Studio',
+          'X-Title': 'Nikash Tarka Studio',
         },
         extraBody: {
           max_tokens: 1024,
@@ -326,7 +326,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           apiKey: byokKey,
           extraHeaders: {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
-            'X-Title': 'OpenForge AI Studio (BYOK)',
+            'X-Title': 'Nikash Tarka Studio (BYOK)',
           },
           extraBody: { max_tokens: 1024 },
         },

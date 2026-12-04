@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { BookOpen, X } from 'lucide-react';
 import ByokModal from '@/components/ByokModal';
+import FirstVisitGuide, { FIRST_VISIT_GUIDE_KEY } from '@/components/FirstVisitGuide';
 import LandingPage from '@/components/LandingPage';
 import StudioHeader from '@/components/StudioHeader';
 import { WorkspaceProvider, useWorkspace } from '@/context/WorkspaceContext';
@@ -47,6 +48,17 @@ function StudioShell() {
   const [modelsLoading, setModelsLoading] = useState<boolean>(true);
   const [vaultSealed, setVaultSealed] = useState<boolean>(false);
   const [byokModalOpen, setByokModalOpen] = useState<boolean>(false);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    try {
+      if (!window.localStorage.getItem(FIRST_VISIT_GUIDE_KEY)) {
+        setGuideOpen(true);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -84,7 +96,7 @@ function StudioShell() {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
-      if (byokModalOpen) return;
+      if (byokModalOpen || guideOpen) return;
 
       const target = event.target;
       const isRegularTextarea =
@@ -100,7 +112,7 @@ function StudioShell() {
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [showLanding, byokModalOpen, isRunningCode, runTests]);
+  }, [showLanding, byokModalOpen, guideOpen, isRunningCode, runTests]);
 
   const handleLaunchStudio = (targetMode?: ArenaMode) => {
     if (targetMode) {
@@ -115,59 +127,80 @@ function StudioShell() {
     setShowLanding(true);
   };
 
-  if (showLanding) {
-    return <LandingPage onLaunchStudio={handleLaunchStudio} />;
-  }
-
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-100 text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 transition-colors duration-200">
-      <StudioHeader
-        models={models}
-        modelsLoading={modelsLoading}
-        vaultSealed={vaultSealed}
-        onOpenByok={() => setByokModalOpen(true)}
-        onReturnHome={handleReturnHome}
-      />
-
-      <main className="flex-1 min-h-0 p-2 sm:p-2.5 overflow-hidden">
-        <JsonLayoutRenderer
-          layout={layout}
-          maximizedPanel={maximizedPanel}
-          onResizeSplit={updateSplitSizes}
-          onSelectTab={setActiveTab}
-          onToggleMaximize={setMaximizedPanel}
-          renderPanel={renderRegisteredPanel}
+    <>
+      {showLanding ? (
+        <LandingPage
+          onEnterWorkbench={handleLaunchStudio}
+          onOpenGuide={() => setGuideOpen(true)}
         />
-      </main>
-
-      <ByokModal open={byokModalOpen} onClose={() => setByokModalOpen(false)} />
-
-      {toast && (
-        <div
-          role="status"
-          className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#111827] shadow-lg px-3.5 py-2.5 flex items-center gap-2.5 text-xs"
-        >
-          <span
-            className={`h-2 w-2 rounded-full shrink-0 ${
-              toast.tone === 'pass'
-                ? 'bg-[#10B981]'
-                : toast.tone === 'warn'
-                ? 'bg-[#F59E0B]'
-                : 'bg-[#F43F5E]'
-            }`}
+      ) : (
+        <div className="nikash-studio h-screen w-screen overflow-hidden flex flex-col bg-[#FAF6EE] text-slate-900 dark:bg-[#0B1120] dark:text-slate-100 transition-colors duration-200">
+          <StudioHeader
+            models={models}
+            modelsLoading={modelsLoading}
+            vaultSealed={vaultSealed}
+            onOpenByok={() => setByokModalOpen(true)}
+            onReturnHome={handleReturnHome}
           />
-          <span className="text-slate-700 dark:text-slate-200">{toast.text}</span>
+
+          <main className="flex-1 min-h-0 p-2 sm:p-2.5 overflow-hidden">
+            <JsonLayoutRenderer
+              layout={layout}
+              maximizedPanel={maximizedPanel}
+              onResizeSplit={updateSplitSizes}
+              onSelectTab={setActiveTab}
+              onToggleMaximize={setMaximizedPanel}
+              renderPanel={renderRegisteredPanel}
+            />
+          </main>
+
+          <ByokModal open={byokModalOpen} onClose={() => setByokModalOpen(false)} />
+
           <button
             type="button"
-            onClick={dismissToast}
-            aria-label="Dismiss notification"
-            className="ml-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+            onClick={() => setGuideOpen(true)}
+            title="Open 5-step student guideline"
+            className="fixed bottom-4 left-4 z-40 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono border border-[#D94E2A]/35 bg-gradient-to-r from-[#D94E2A] to-[#EA580C] text-white shadow-lg hover:brightness-110 transition"
           >
-            <X className="h-3.5 w-3.5" />
+            <BookOpen className="h-3.5 w-3.5" />
+            Guide
           </button>
+
+          {toast && (
+            <div
+              role="status"
+              className="fixed bottom-4 right-4 z-50 max-w-sm rounded-lg border border-amber-900/20 dark:border-[#1E293B] bg-[#FAF6EE] dark:bg-[#0F172A] shadow-lg px-3.5 py-2.5 flex items-center gap-2.5 text-xs"
+            >
+              <span
+                className={`h-2 w-2 rounded-full shrink-0 ${
+                  toast.tone === 'pass'
+                    ? 'bg-[#10B981]'
+                    : toast.tone === 'warn'
+                    ? 'bg-[#F59E0B]'
+                    : 'bg-[#F43F5E]'
+                }`}
+              />
+              <span className="text-slate-700 dark:text-slate-200">{toast.text}</span>
+              <button
+                type="button"
+                onClick={dismissToast}
+                aria-label="Dismiss notification"
+                className="ml-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       )}
-    </div>
+
+      <FirstVisitGuide
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onLaunchWorkbench={() => handleLaunchStudio('arena_1_bare_metal')}
+      />
+    </>
   );
 }
 

@@ -616,7 +616,7 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
         apiKey: env.OPENROUTER_API_KEY.trim(),
         extraHeaders: {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
-          'X-Title': 'OpenForge AI Arena 3 Guardrails',
+          'X-Title': 'Nikash Tarka Arena 3 Guardrails',
         },
         extraBody: { max_tokens: 2800 },
       }
@@ -643,7 +643,7 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
 }
 
 const GUARDRAIL_SYSTEM_PROMPT = [
-  'You are the OpenForge AI Arena 3 Guardrails Engineering Lab Generator.',
+  'You are the Nikash Tarka Arena 3 Guardrails Engineering Lab Generator.',
   'Create a compact, deterministic Python 3.12 AI-safety guardrail engineering challenge using standard library only.',
   'STRICT RULES:',
   '1. `shieldPy` (mounted at `src/guardrails/shield.py`): EVERY function and non-`__init__` method MUST have `raise NotImplementedError("...")` as its ONLY executable body statement. NEVER use `pass` or `return`.',
@@ -754,7 +754,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           apiKey: byokKey,
           extraHeaders: {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
-            'X-Title': 'OpenForge AI Arena 3 Guardrails (BYOK)',
+            'X-Title': 'Nikash Tarka Arena 3 Guardrails (BYOK)',
           },
           extraBody: { max_tokens: 2800 },
         },

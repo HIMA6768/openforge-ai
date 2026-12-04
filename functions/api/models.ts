@@ -1,8 +1,6 @@
 interface Env {
   GROQ_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
-  INTEGRITY_VAULT_SECRET?: string;
-  APP_ENV?: string;
 }
 
 interface ModelCatalogItem {
@@ -10,21 +8,13 @@ interface ModelCatalogItem {
   label: string;
   provider: 'auto' | 'groq' | 'openrouter';
   providerLabel: string;
-  description: string;
+  model: string;
+  tier: 'trust_pool_free';
   available: boolean;
+  description: string;
 }
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    },
-  });
-}
-
-function hasSecret(value?: string): boolean {
+function hasSecret(value?: string | null): value is string {
   if (!value) return false;
   const trimmed = value.trim();
   const lower = trimmed.toLowerCase();
@@ -38,52 +28,71 @@ function hasSecret(value?: string): boolean {
 
 export const onRequestGet: PagesFunction<Env> = async ({ env }) => {
   const groqReady = hasSecret(env.GROQ_API_KEY);
-  const openrouterReady = hasSecret(env.OPENROUTER_API_KEY);
-  const anyReady = groqReady || openrouterReady;
+  const openRouterReady = hasSecret(env.OPENROUTER_API_KEY);
+  const vaultSealed = groqReady || openRouterReady;
 
   const models: ModelCatalogItem[] = [
     {
       id: 'auto',
-      label: 'Auto Failover (Trust Free Pool)',
+      label: 'Auto (Nikash Trust Pool — 20B First)',
       provider: 'auto',
       providerLabel: 'Groq / OpenRouter',
-      description: 'Automatically routes to fastest healthy open-weight provider',
-      available: anyReady,
+      model: 'openai/gpt-oss-20b',
+      tier: 'trust_pool_free',
+      available: vaultSealed,
+      description:
+        'Routes Groq openai/gpt-oss-20b first for speed and TPM headroom, failing over to 120B and OpenRouter Free.',
     },
     {
       id: 'groq:openai/gpt-oss-20b',
-      label: 'GPT-OSS 20B (Groq Fast)',
+      label: 'Groq • GPT-OSS 20B (Fast Strict JSON)',
       provider: 'groq',
       providerLabel: 'Groq',
-      description: 'Low-latency open-weight reasoning model on Groq free tier',
+      model: 'openai/gpt-oss-20b',
+      tier: 'trust_pool_free',
       available: groqReady,
+      description: 'Primary low-latency open-weight model with strict JSON schema support.',
     },
     {
-      id: 'groq:llama-3.3-70b-versatile',
-      label: 'Llama 3.3 70B Versatile (Groq)',
+      id: 'groq:openai/gpt-oss-120b',
+      label: 'Groq • GPT-OSS 120B (Deep Reasoning)',
       provider: 'groq',
       providerLabel: 'Groq',
-      description: 'High-capability 70B open-weight model with automatic fallback',
+      model: 'openai/gpt-oss-120b',
+      tier: 'trust_pool_free',
       available: groqReady,
+      description: 'High-capacity failover model for complex edge-case synthesis.',
     },
     {
       id: 'openrouter:openrouter/free',
-      label: 'OpenRouter Free Auto-Router',
+      label: 'OpenRouter • Free Auto Router',
       provider: 'openrouter',
       providerLabel: 'OpenRouter',
-      description: 'Self-healing router across active $0 open-weight models',
-      available: openrouterReady,
+      model: 'openrouter/free',
+      tier: 'trust_pool_free',
+      available: openRouterReady,
+      description: 'Zero-cost fallback router across free open-weight endpoints.',
     },
   ];
 
-  return jsonResponse({
-    ok: true,
-    environment: env.APP_ENV || 'production',
-    vaultSealed: hasSecret(env.INTEGRITY_VAULT_SECRET),
-    providers: {
-      groq: groqReady,
-      openrouter: openrouterReady,
-    },
-    models,
-  });
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      brand: 'Nikash Tarka',
+      vaultSealed,
+      providers: {
+        groq: groqReady,
+        openrouter: openRouterReady,
+      },
+      defaultModelId: 'auto',
+      models,
+    }),
+    {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    }
+  );
 };

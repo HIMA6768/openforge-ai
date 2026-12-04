@@ -64,7 +64,7 @@ function gradeBadgeClasses(grade: 'S' | 'A' | 'B' | 'C' | 'F'): string {
     case 'A':
       return 'bg-emerald-500/15 text-emerald-700 dark:text-[#10B981] border-emerald-500/30';
     case 'B':
-      return 'bg-sky-500/15 text-sky-700 dark:text-[#0EA5E9] border-sky-500/30';
+      return 'bg-[#D94E2A]/15 text-[#B83B1D] dark:text-[#FB923C] border-[#D94E2A]/30';
     case 'C':
       return 'bg-amber-500/15 text-amber-700 dark:text-[#F59E0B] border-amber-500/30';
     default:
@@ -219,7 +219,7 @@ export default function ArenaPanel() {
             onClick={() => setArenaMode('arena_1_bare_metal')}
             className={`px-2 py-1 rounded font-medium inline-flex items-center gap-1 transition-colors ${
               targetArena === 'arena_1_bare_metal'
-                ? 'bg-sky-500/15 text-sky-700 dark:text-[#0EA5E9]'
+                ? 'bg-[#D94E2A]/15 text-[#B83B1D] dark:text-[#FB923C]'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
@@ -360,7 +360,7 @@ export default function ArenaPanel() {
               type="button"
               onClick={() => handleBuildCurriculum()}
               disabled={aiBlocked || problemAreaInput.trim().length < 4}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-[#0EA5E9] to-[#14B8A6] hover:brightness-110 transition disabled:opacity-50"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white bg-gradient-to-r from-[#D94E2A] via-[#EA580C] to-[#D97706] shadow-sm shadow-orange-600/20 hover:brightness-110 transition disabled:opacity-50"
             >
               {isBuildingCurriculum ? (
                 <>
@@ -528,7 +528,7 @@ export default function ArenaPanel() {
                             onClick={() => void launchCurriculumNode(targetArena, node.id)}
                             className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-mono border transition-colors disabled:opacity-40 ${
                               isCurrent
-                                ? 'border-sky-500/40 bg-sky-500/15 text-sky-700 dark:text-[#0EA5E9]'
+                                ? 'border-sky-500/40 bg-[#D94E2A]/15 text-[#B83B1D] dark:text-[#FB923C]'
                                 : node.status === 'mastered'
                                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-[#10B981]'
                                 : 'border-slate-200 dark:border-[#1E293B] bg-white dark:bg-[#0B1120] text-slate-700 dark:text-slate-200 hover:border-[#0EA5E9] hover:text-[#0EA5E9]'

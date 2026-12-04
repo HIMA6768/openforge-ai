@@ -138,7 +138,7 @@ export function renderVideoSceneFrame(
   // Right header brand + weakness pill
   ctx.fillStyle = '#94A3B8';
   ctx.font = '500 13px "JetBrains Mono", monospace';
-  const rightMeta = `OpenForge AI • ${targetWeakness.slice(0, 32)}`;
+  const rightMeta = `Nikash Tarka • ${targetWeakness.slice(0, 32)}`;
   const rightMetaW = ctx.measureText(rightMeta).width;
   ctx.fillText(rightMeta, VIDEO_WIDTH - 44 - rightMetaW, 47);
 
