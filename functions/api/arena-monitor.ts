@@ -164,17 +164,20 @@ function buildMonitorSystemPrompt(arena: CurriculumArena): string {
     'A generated Python challenge failed the Pyodide Pre-Flight Verification Gate.',
     arenaInvariantSummary(arena),
     'YOUR JOB:',
-    '1. `diagnosis`: State the exact root cause in 1 concise sentence.',
+    '1. `diagnosis`: State the exact root cause in 1 concise sentence grounded ONLY in the actual `PRE-FLIGHT GATE ERROR`.',
     '2. `patchedFiles`: Return ONLY the modified file(s) needed to make the Pyodide Pre-Flight Gate pass cleanly. Each entry MUST be `{"path":"exact/relative/path.py","content":"complete valid Python file"}`. NEVER use triple-quoted docstrings in test files.',
     '2b. If the error is `ModuleNotFoundError` for any third-party package (`torch`, `numpy`, `pandas`, `sklearn`, `pydantic`, `requests`), rewrite BOTH source and test files using Python 3.12 standard library ONLY (lists, dicts, `math`, `re`, `json`).',
-    '3. `learnedPromptRule`: Write ONE concise, reusable directive (15-35 words) for future challenge generators so this error class does not recur on future topics.',
+    '2c. RUNTIME FACT: Pyodide runs Python 3.12. Built-in generics (`list[int]`, `tuple[int, int]`, `dict[str, int]`, `X | Y`) are 100% VALID. NEVER claim a type-hint SyntaxError or rewrite `typing.List`/`Tuple` unless `PRE-FLIGHT GATE ERROR` literally contains `SyntaxError`.',
+    '2d. ARENA 2 HIDDEN-PASS FAILURE: If `PRE-FLIGHT GATE ERROR` states that Hidden audit tests passed on the initial code, you MUST patch `src/utils/helpers.py` (to embed a genuine, deterministic silent edge-case bug) AND/OR the hidden test file (`tests/test_hidden_audit.py` or `tests/test_hidden_edge_cases.py`) with concrete hardcoded ground-truth assertions (`assert got == expected`) that strictly FAIL on that buggy helper while keeping `tests/test_train.py` 100% PASSING.',
+    '3. `learnedPromptRule`: Write ONE concise, reusable directive (15-35 words) for future challenge generators so this exact error class does not recur.',
     'Return ONLY valid JSON matching the schema.',
   ].join('\n');
 }
 
 function validateMonitorOutput(
   rawText: string,
-  originalPaths: Set<string>
+  originalPaths: Set<string>,
+  gateError: string
 ): { valid: boolean; data?: MonitorPatchResult; error?: string } {
   try {
     const cleaned = cleanModelOutput(rawText);
@@ -189,8 +192,21 @@ function validateMonitorOutput(
       typeof rec.learnedPromptRule === 'string' ? rec.learnedPromptRule.trim() : '';
 
     if (!diagnosis) {
+      const gateHasSyntaxError = /syntaxerror|indentationerror/i.test(gateError);
+      if (
+        !gateHasSyntaxError &&
+        /syntaxerror|generic type syntax|typing module aliases|list\[/i.test(
+          `${diagnosis} ${learnedPromptRule}`
+        )
+      ) {
+        return {
+          valid: false,
+          error: 'Hallucinated Python 3.8 type-hint SyntaxError on valid Python 3.12 code.',
+        };
+      }
       return { valid: false, error: 'Missing non-empty "diagnosis".' };
     }
+    
 
     const patchedFiles: Record<string, string> = {};
     if (Array.isArray(rec.patchedFiles)) {
@@ -217,6 +233,22 @@ function validateMonitorOutput(
 
     if (Object.keys(patchedFiles).length === 0) {
       return { valid: false, error: '"patchedFiles" must include at least one non-empty file patch.' };
+    }
+
+    const gateNeedsSilentBug = /hidden.*passed on the initial code|embed a genuine silent bug/i.test(
+      gateError
+    );
+    if (gateNeedsSilentBug) {
+      const touchedPaths = Object.keys(patchedFiles);
+      const touchedBugOrHidden = touchedPaths.some(
+        (p) => p.includes('helpers.py') || p.includes('test_hidden') || p.includes('pipeline.py')
+      );
+      if (!touchedBugOrHidden) {
+        return {
+          valid: false,
+          error: 'Hidden-pass repair must patch helpers.py, pipeline.py, or the hidden test file.',
+        };
+      }
     }
 
     const quoteError = checkBalancedTripleQuotes(patchedFiles);
@@ -261,7 +293,7 @@ async function callProvider(
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<{ content: string; resolvedModel: string }> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 26000);
+  const timeoutId = setTimeout(() => controller.abort(), 55000);
 
   try {
     const response = await fetch(provider.url, {
@@ -288,6 +320,8 @@ async function callProvider(
     }
 
     const payload = (await response.json()) as ChatCompletionResponse;
+    const embeddedErr = (payload as { error?: { message?: string } }).error?.message;
+    if (embeddedErr) throw new Error(embeddedErr);
     const content = payload.choices?.[0]?.message?.content;
     if (!content || typeof content !== 'string') {
       throw new Error('Empty completion content returned by Monitor model.');
@@ -373,7 +407,7 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
           'X-Title': 'Nikash Tarka Pre-Flight Monitor',
         },
-        extraBody: { max_tokens: 2800 },
+        extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
       }
     : null;
 
@@ -469,9 +503,22 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           url: 'https://api.groq.com/openai/v1/chat/completions',
           model: byokModel || 'openai/gpt-oss-20b',
           apiKey: byokKey,
-          extraBody: { max_completion_tokens: 2800 },
+          extraBody: { max_completion_tokens: 4096, reasoning_effort: 'low' },
         },
       ];
+      const requestedGroqModel = byokModel || 'openai/gpt-oss-20b';
+      const groqPool = [
+        { model: 'openai/gpt-oss-20b', label: 'Groq (BYOK - GPT-OSS 20B)' },
+        { model: 'openai/gpt-oss-120b', label: 'Groq (BYOK - GPT-OSS 120B)' },
+        { model: 'qwen/qwen3.8-27b', label: 'Groq (BYOK - Qwen 3.8 27B)' },
+      ];
+      if (groqPool.some((m) => m.model === requestedGroqModel)) {
+        const ordered = [
+          { model: requestedGroqModel, label: 'Groq (BYOK - ' + requestedGroqModel + ')' },
+          ...groqPool.filter((m) => m.model !== requestedGroqModel),
+        ];
+        candidates = ordered.map((m) => ({ ...candidates[0], model: m.model, label: m.label, extraBody: { max_completion_tokens: 4096, reasoning_effort: m.model.startsWith('qwen/') ? 'none' : 'low' } }));
+      }
     } else if (byokProvider === 'openrouter') {
       candidates = [
         {
@@ -484,9 +531,23 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
             'X-Title': 'Nikash Tarka Pre-Flight Monitor (BYOK)',
           },
-          extraBody: { max_tokens: 2800 },
+          extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
         },
       ];
+      const requestedOrModel = byokModel || 'openrouter/free';
+      if (requestedOrModel === 'openrouter/free' || requestedOrModel.endsWith(':free')) {
+        const freePool = [
+          { model: 'nvidia/nemotron-3.5-lightning:free', label: 'OpenRouter (BYOK - Nemotron 3.5 Lightning)' },
+          { model: 'baidu/ernie-5.5-flash-preview:free', label: 'OpenRouter (BYOK - ERNIE 5.5 Flash)' },
+          { model: 'recursive/flint-v1.1:free', label: 'OpenRouter (BYOK - Flint 1.1)' },
+          { model: 'google/gemma-4-26b-a4b-it:free', label: 'OpenRouter (BYOK - Gemma 4 26B)' },
+          { model: 'openrouter/free', label: 'OpenRouter (BYOK - Free Auto)' },
+        ];
+        const ordered = requestedOrModel === 'openrouter/free'
+          ? freePool
+          : [{ model: requestedOrModel, label: 'OpenRouter (BYOK - ' + requestedOrModel + ')' }, ...freePool.filter((m) => m.model !== requestedOrModel)];
+        candidates = ordered.map((m) => ({ ...candidates[0], model: m.model, label: m.label }));
+      }
     } else if (byokProvider === 'custom') {
       const safeUrl = buildCustomEndpointUrl(byokBaseUrl);
       if (!safeUrl || !byokModel) {
@@ -509,7 +570,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return jsonResponse({ ok: false, error: 'Unsupported BYOK provider.' }, 400);
     }
   } else {
-    candidates = buildTrustPool(env, selectedModel);
+    return jsonResponse(
+      {
+        ok: false,
+        code: 'BYOK_REQUIRED',
+        error:
+          'Trust Pool is disabled. Open BYOK Settings and connect your own API key (Groq free tier recommended).',
+      },
+      401
+    );
   }
 
   if (candidates.length === 0) {
@@ -535,6 +604,31 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const failoverTrace: FailoverTraceItem[] = [];
   const keySource: 'trust_pool' | 'learner_byok' = isByok ? 'learner_byok' : 'trust_pool';
 
+  const excludeModelsRaw = request.headers.get('X-OpenForge-Exclude-Models')?.trim() || '';
+  if (excludeModelsRaw && candidates.length > 1) {
+    const excludedSet = new Set(
+      excludeModelsRaw.split(',').map((m) => m.trim()).filter(Boolean)
+    );
+    const healthy = candidates.filter((c) => !excludedSet.has(c.model));
+    if (healthy.length > 0) {
+      candidates = healthy;
+    }
+  }
+  const reasoningOverride = request.headers.get('X-OpenForge-Reasoning-Override')?.trim();
+  if (reasoningOverride === 'none' || reasoningOverride === 'minimal') {
+    candidates = candidates.map((c) => ({
+      ...c,
+      extraBody: {
+        ...(c.extraBody || {}),
+        ...(c.id === 'groq'
+          ? { reasoning_effort: c.model.startsWith('qwen/') ? 'none' : 'low' }
+          : c.id === 'openrouter'
+            ? { reasoning: { effort: 'minimal' } }
+            : {}),
+      },
+    }));
+  }
+
   for (const provider of candidates) {
     const startedAt = Date.now();
     try {
@@ -543,7 +637,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         { role: 'user', content: userPrompt },
       ]);
 
-      const check = validateMonitorOutput(res.content, originalPaths);
+      const check = validateMonitorOutput(res.content, originalPaths, gateError);
       if (check.valid && check.data) {
         return jsonResponse({
           ok: true,

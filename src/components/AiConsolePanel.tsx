@@ -1,3 +1,4 @@
+import { tracedFetch } from '@/diagnostics/networkTap';
 import { useState, type KeyboardEvent } from 'react';
 import {
   AlertTriangle,
@@ -81,7 +82,8 @@ export default function AiConsolePanel() {
     }
 
     try {
-      const response = await fetch('/api/ai-chat', {
+      const response = await tracedFetch('/api/ai-chat', {
+        surface: 'digibot',
         method: 'POST',
         headers,
         body: JSON.stringify({

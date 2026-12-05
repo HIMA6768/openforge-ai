@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, X } from 'lucide-react';
+import { AGENTIC_NOTICE_SEEN_KEY, AgenticNoticeModal, DiagnosticsPacingToast } from '@/components/AgenticNoticeModal';
 import ByokModal from '@/components/ByokModal';
 import FirstVisitGuide, { FIRST_VISIT_GUIDE_KEY } from '@/components/FirstVisitGuide';
 import InteractiveTour, { STUDIO_TOUR_SEEN_KEY } from '@/components/InteractiveTour';
@@ -7,7 +8,14 @@ import LandingPage from '@/components/LandingPage';
 import StudioHeader from '@/components/StudioHeader';
 import { WorkspaceProvider, useWorkspace } from '@/context/WorkspaceContext';
 import type { ArenaMode } from '@/types/arena';
-import type { ModelOption } from '@/types/workbench';
+import type { ByokConfig, ModelOption } from '@/types/workbench';
+import {
+  consumeOpenRouterCallback,
+  hasPendingOpenRouterCallback,
+  loadByokFromStorage,
+  maskApiKey,
+  saveByokToStorage,
+} from '@/utils/byokHelpers';
 import JsonLayoutRenderer from '@/workbench/JsonLayoutRenderer';
 import { renderRegisteredPanel } from '@/workbench/PanelRegistry';
 
@@ -36,14 +44,17 @@ function StudioShell() {
     setActiveTab,
     setMaximizedPanel,
     setArenaMode,
+    byok,
+    setByok,
     runTests,
     isRunningCode,
     toast,
+    pushToast,
     dismissToast,
   } = useWorkspace();
 
   const [showLanding, setShowLanding] = useState<boolean>(
-    () => window.location.hash !== '#studio'
+    () => window.location.hash !== '#studio' && !hasPendingOpenRouterCallback()
   );
   const [models, setModels] = useState<ModelOption[]>(FALLBACK_MODELS);
   const [modelsLoading, setModelsLoading] = useState<boolean>(true);
@@ -51,9 +62,52 @@ function StudioShell() {
   const [byokModalOpen, setByokModalOpen] = useState<boolean>(false);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [tourOpen, setTourOpen] = useState<boolean>(false);
+  const [agenticNoticeOpen, setAgenticNoticeOpen] = useState<boolean>(false);
+
+  // Handle OpenRouter 1-click OAuth callback OR restore saved local BYOK key
+  useEffect(() => {
+    let active = true;
+
+    void (async () => {
+      const oauth = await consumeOpenRouterCallback();
+      if (!active) return;
+
+      if (oauth) {
+        setShowLanding(false);
+        if (oauth.ok && oauth.key) {
+          const nextConfig: ByokConfig = {
+            enabled: true,
+            provider: 'openrouter',
+            apiKey: oauth.key,
+            model: 'openrouter/free',
+            customBaseUrl: '',
+          };
+          saveByokToStorage(nextConfig, oauth.mode);
+          setByok(nextConfig);
+          pushToast(
+            'pass',
+            `OpenRouter BYOK active (${maskApiKey(oauth.key)} • saved to ${oauth.mode === 'device' ? 'device' : 'session'}).`
+          );
+        } else if (oauth.error) {
+          pushToast('fail', `OpenRouter OAuth failed: ${oauth.error}`);
+        }
+        return;
+      }
+
+      const stored = loadByokFromStorage<ByokConfig>();
+      if (stored?.config?.enabled && stored.config.apiKey.trim().length >= 8) {
+        setByok(stored.config);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [setByok, pushToast]);
 
   // First-visit guide on landing page
   useEffect(() => {
+    if (!showLanding) return;
     try {
       if (!window.localStorage.getItem(FIRST_VISIT_GUIDE_KEY)) {
         setGuideOpen(true);
@@ -61,11 +115,13 @@ function StudioShell() {
     } catch {
       // Ignore storage errors
     }
-  }, []);
+  }, [showLanding]);
+
+  const isByokActive = byok.enabled && byok.apiKey.trim().length > 0;
 
   // First-visit spotlight tour upon entering Studio
   useEffect(() => {
-    if (showLanding || guideOpen) return;
+    if (showLanding || guideOpen || byokModalOpen || !isByokActive) return;
     try {
       if (!window.localStorage.getItem(STUDIO_TOUR_SEEN_KEY)) {
         const timer = window.setTimeout(() => setTourOpen(true), 450);
@@ -74,7 +130,22 @@ function StudioShell() {
     } catch {
       // Ignore storage errors
     }
-  }, [showLanding, guideOpen]);
+  }, [showLanding, guideOpen, byokModalOpen, isByokActive]);
+
+  // Show Agentic Studio Notice strictly after BYOK, Guide, and First-Time Tour are all gone
+  useEffect(() => {
+    if (showLanding || !isByokActive || byokModalOpen || guideOpen || tourOpen) return;
+    try {
+      const tourSeen = Boolean(window.localStorage.getItem(STUDIO_TOUR_SEEN_KEY));
+      const noticeSeen = Boolean(window.sessionStorage.getItem(AGENTIC_NOTICE_SEEN_KEY));
+      if (tourSeen && !noticeSeen) {
+        const timer = window.setTimeout(() => setAgenticNoticeOpen(true), 350);
+        return () => window.clearTimeout(timer);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [showLanding, isByokActive, byokModalOpen, guideOpen, tourOpen]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -177,6 +248,10 @@ function StudioShell() {
           <ByokModal open={byokModalOpen} onClose={() => setByokModalOpen(false)} />
 
           <InteractiveTour open={tourOpen} onClose={() => setTourOpen(false)} />
+
+          <AgenticNoticeModal open={agenticNoticeOpen} onClose={() => setAgenticNoticeOpen(false)} />
+
+          <DiagnosticsPacingToast />
 
           <button
             type="button"

@@ -49,10 +49,13 @@ function saveAdaptiveLedger(store: AdaptiveLedgerStore): void {
   }
 }
 
+function isHallucinatedRule(rule: string): boolean {
+  return /generic type syntax|typing module aliases|list\[int\]|python 3\.8|invisible unicode|non-ascii dash/i.test(rule);
+}
 export function getArenaAdaptiveRules(arena: CurriculumArena): AdaptivePromptRule[] {
   const store = loadAdaptiveLedger();
   const list = store[arena];
-  return Array.isArray(list) ? list : [];
+  return Array.isArray(list) ? list.filter((r) => !isHallucinatedRule(r.rule)) : [];
 }
 
 export function getAdaptiveRuleStrings(arena: CurriculumArena): string[] {
@@ -73,7 +76,7 @@ export function recordAdaptiveRule(
   source: 'monitor_agent' | 'deterministic_healer' = 'monitor_agent'
 ): AdaptivePromptRule[] {
   const cleanedRule = rawRule.replace(/\s+/g, ' ').trim().slice(0, 220);
-  if (cleanedRule.length < 12) {
+  if (cleanedRule.length < 12 || isHallucinatedRule(cleanedRule)) {
     return getArenaAdaptiveRules(arena);
   }
 

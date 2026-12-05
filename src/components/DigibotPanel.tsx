@@ -1,3 +1,5 @@
+import { classifyFailure, evaluateAndHeal, saveDiagnosticBundle } from '@/diagnostics/autoHealer';
+import { tracedFetch } from '@/diagnostics/networkTap';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -251,9 +253,14 @@ export default function DigibotPanel() {
         ? `Top weakness: ${weaknessProfile.topWeakness.label} (${weaknessProfile.topWeakness.count} hits). Pass rate: ${weaknessProfile.passRate}% across ${weaknessProfile.totalTestRuns} runs.`
         : `No recurring mistake tags yet. Pass rate: ${weaknessProfile.passRate}% across ${weaknessProfile.totalTestRuns} runs.`;
 
+      let lastDigibotError = 'Digibot request failed.';
       try {
-        const response = await fetch('/api/digibot-tutor', {
-          method: 'POST',
+        let reasoningOverride: 'minimal' | 'none' | undefined;
+        for (let healAttempt = 1; healAttempt <= 2; healAttempt += 1) {
+          const response = await tracedFetch('/api/digibot-tutor', {
+            surface: 'digibot',
+            reasoningOverride,
+            method: 'POST',
           headers,
           body: JSON.stringify({
             question: trimmed,
@@ -303,11 +310,28 @@ export default function DigibotPanel() {
           ]);
           return;
         }
-      } catch {
-        // Fall through to deterministic offline Socratic engine
+        lastDigibotError =
+          'error' in data && typeof data.error === 'string'
+            ? data.error
+            : 'Digibot returned ok: false.';
+        const heal = evaluateAndHeal({
+          surface: 'digibot',
+          errorText: lastDigibotError,
+          attempt: healAttempt,
+        });
+        if (heal.action === 'retry_with_circuit_breaker' && healAttempt < 2) {
+          reasoningOverride = heal.reasoningOverride;
+          continue;
+        }
+        break;
+        }
+      } catch (err) {
+        lastDigibotError = err instanceof Error ? err.message : 'Network error contacting Digibot.';
       } finally {
         setIsAsking(false);
       }
+
+      saveDiagnosticBundle('digibot', classifyFailure(lastDigibotError), lastDigibotError);
 
       const fallback = buildOfflineSocraticFallback(
         weaknessProfile,

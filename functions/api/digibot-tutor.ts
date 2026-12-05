@@ -110,7 +110,7 @@ async function callProvider(
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<{ content: string; resolvedModel: string }> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 24000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     const response = await fetch(provider.url, {
@@ -137,6 +137,8 @@ async function callProvider(
     }
 
     const payload = (await response.json()) as ChatCompletionResponse;
+    const embeddedErr = (payload as { error?: { message?: string } }).error?.message;
+    if (embeddedErr) throw new Error(embeddedErr);
     const content = payload.choices?.[0]?.message?.content;
     if (!content || typeof content !== 'string') {
       throw new Error('Empty completion content returned by tutor model.');
@@ -163,7 +165,7 @@ function buildTrustPool(
         url: 'https://api.groq.com/openai/v1/chat/completions',
         model: 'openai/gpt-oss-20b',
         apiKey: env.GROQ_API_KEY.trim(),
-        extraBody: { max_completion_tokens: 900, reasoning_effort: 'low' },
+        extraBody: { max_completion_tokens: 1800, reasoning_effort: 'low' },
       }
     : null;
 
@@ -174,7 +176,7 @@ function buildTrustPool(
         url: 'https://api.groq.com/openai/v1/chat/completions',
         model: 'openai/gpt-oss-120b',
         apiKey: env.GROQ_API_KEY.trim(),
-        extraBody: { max_completion_tokens: 900, reasoning_effort: 'low' },
+        extraBody: { max_completion_tokens: 1800, reasoning_effort: 'low' },
       }
     : null;
 
@@ -189,7 +191,7 @@ function buildTrustPool(
           'HTTP-Referer': referer,
           'X-Title': 'Nikash Tarka Digibot Tutor',
         },
-        extraBody: { max_tokens: 900 },
+        extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
       }
     : null;
 
@@ -218,11 +220,202 @@ const DIGIBOT_SYSTEM_PROMPT = [
   'Your mission is to guide students to discover bugs, invariants, and edge cases themselves.',
   'STRICT SOCRATIC RULES:',
   '1. NEVER write or paste the full working solution code or direct drop-in patch.',
-  '2. Keep replies compact (3-6 sentences or 3 concise bullets).',
-  '3. Reference the learner’s actual file names, failing test names, or traceback line when provided.',
-  '4. End with ONE sharp guiding question that points the student toward the exact invariant or boundary condition to test next.',
-  '5. Stay strictly focused on software engineering, debugging, algorithms, and AI guardrails.',
+  '2. Reference the learner’s actual file names, failing test names, or traceback line when provided.',
+  '3. Stay strictly focused on software engineering, debugging, algorithms, and AI guardrails.',
+  '4. Return ONLY valid JSON (no markdown fences, no commentary outside JSON) matching this exact schema:',
+  '{',
+  '  "diagnosis": "2-3 sentence diagnosis grounded in the learner code and failing tests without spoiling the solution",',
+  '  "socraticQuestion": "One targeted Socratic question guiding the learner to the next invariant or boundary case",',
+  '  "microConcept": "Key algorithmic or debugging concept in 1-2 sentences",',
+  '  "nextExperiment": "One concrete micro-experiment to run in the editor next",',
+  '  "targetWeakness": "Short 2-5 word weakness label",',
+  '  "videoStoryboard": [',
+  '    {',
+  '      "title": "Short scene title",',
+  '      "subtitle": "Short scene subtitle",',
+  '      "codeSnippet": "3-5 lines of illustrative pseudocode or trace (no full spoiler)",',
+  '      "narration": "1-2 sentences spoken narration",',
+  '      "durationSec": 6,',
+  '      "accent": "rose"',
+  '    }',
+  '  ]',
+  '}',
+  'Include exactly 3 scenes in videoStoryboard using accents "rose", "amber", and "emerald".',
 ].join('\n');
+
+type VideoSceneAccent = 'amber' | 'emerald' | 'rose';
+
+interface VideoStoryboardScene {
+  title: string;
+  subtitle: string;
+  codeSnippet: string;
+  narration: string;
+  durationSec: number;
+  accent: VideoSceneAccent;
+}
+
+interface DigibotCoachingPayload {
+  diagnosis: string;
+  socraticQuestion: string;
+  microConcept: string;
+  nextExperiment: string;
+  targetWeakness: string;
+  videoStoryboard: VideoStoryboardScene[];
+}
+
+function normalizeAccent(raw: unknown, fallback: VideoSceneAccent): VideoSceneAccent {
+  if (raw === 'amber' || raw === 'emerald' || raw === 'rose') return raw;
+  return fallback;
+}
+
+function buildFallbackStoryboard(
+  diagnosis: string,
+  microConcept: string,
+  nextExperiment: string,
+  targetWeakness: string
+): VideoStoryboardScene[] {
+  return [
+    {
+      title: '1. Spot the Failure Mode',
+      subtitle: targetWeakness,
+      codeSnippet: '# Check failing test traceback\n# Trace inputs -> expected vs actual',
+      narration: diagnosis.slice(0, 220),
+      durationSec: 6,
+      accent: 'rose',
+    },
+    {
+      title: '2. Core Invariant',
+      subtitle: 'Mental Model',
+      codeSnippet: '# State the invariant before coding\n# Verify base case and boundary inputs',
+      narration: microConcept.slice(0, 220),
+      durationSec: 6,
+      accent: 'amber',
+    },
+    {
+      title: '3. Next Experiment',
+      subtitle: 'Verify in Sandbox',
+      codeSnippet: '# Run a minimal test case\n# Re-run hidden tests after fixing',
+      narration: nextExperiment.slice(0, 220),
+      durationSec: 6,
+      accent: 'emerald',
+    },
+  ];
+}
+
+function parseOrRepairCoaching(
+  rawContent: string,
+  question: string
+): { coaching: DigibotCoachingPayload; repaired: boolean } {
+  const cleaned = rawContent
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  const jsonSlice =
+    firstBrace !== -1 && lastBrace > firstBrace
+      ? cleaned.slice(firstBrace, lastBrace + 1)
+      : cleaned;
+
+  try {
+    const parsed = JSON.parse(jsonSlice) as Partial<DigibotCoachingPayload>;
+    const diagnosis =
+      typeof parsed.diagnosis === 'string' && parsed.diagnosis.trim()
+        ? parsed.diagnosis.trim()
+        : cleaned.slice(0, 420);
+    const socraticQuestion =
+      typeof parsed.socraticQuestion === 'string' && parsed.socraticQuestion.trim()
+        ? parsed.socraticQuestion.trim()
+        : 'Which base case or invariant does your current function violate first?';
+    const microConcept =
+      typeof parsed.microConcept === 'string' && parsed.microConcept.trim()
+        ? parsed.microConcept.trim()
+        : 'Break the problem into a verified brute-force reference before optimizing.';
+    const nextExperiment =
+      typeof parsed.nextExperiment === 'string' && parsed.nextExperiment.trim()
+        ? parsed.nextExperiment.trim()
+        : 'Implement the smallest base case first and re-run the test suite to observe the new traceback.';
+    const targetWeakness =
+      typeof parsed.targetWeakness === 'string' && parsed.targetWeakness.trim()
+        ? parsed.targetWeakness.trim()
+        : 'Edge-Case & Invariant Verification';
+
+    const rawScenes: unknown[] = Array.isArray(parsed.videoStoryboard) ? parsed.videoStoryboard : [];
+    const defaultAccents: VideoSceneAccent[] = ['rose', 'amber', 'emerald'];
+    const validScenes: VideoStoryboardScene[] = rawScenes
+      .filter((s): s is Partial<VideoStoryboardScene> => Boolean(s) && typeof s === 'object')
+      .slice(0, 4)
+      .map((s, idx) => ({
+        title:
+          typeof s.title === 'string' && s.title.trim()
+            ? s.title.trim().slice(0, 60)
+            : `Scene ${idx + 1}`,
+        subtitle:
+          typeof s.subtitle === 'string' && s.subtitle.trim()
+            ? s.subtitle.trim().slice(0, 70)
+            : targetWeakness,
+        codeSnippet:
+          typeof s.codeSnippet === 'string' && s.codeSnippet.trim()
+            ? s.codeSnippet.trim().slice(0, 320)
+            : '# Trace your failing case here',
+        narration:
+          typeof s.narration === 'string' && s.narration.trim()
+            ? s.narration.trim().slice(0, 260)
+            : diagnosis.slice(0, 220),
+        durationSec:
+          typeof s.durationSec === 'number' && Number.isFinite(s.durationSec)
+            ? Math.min(12, Math.max(4, Math.round(s.durationSec)))
+            : 6,
+        accent: normalizeAccent(s.accent, defaultAccents[idx % defaultAccents.length]),
+      }));
+
+    const hadAllFields =
+      typeof parsed.diagnosis === 'string' &&
+      typeof parsed.socraticQuestion === 'string' &&
+      validScenes.length >= 2;
+
+    return {
+      repaired: !hadAllFields,
+      coaching: {
+        diagnosis,
+        socraticQuestion,
+        microConcept,
+        nextExperiment,
+        targetWeakness,
+        videoStoryboard:
+          validScenes.length >= 2
+            ? validScenes
+            : buildFallbackStoryboard(diagnosis, microConcept, nextExperiment, targetWeakness),
+      },
+    };
+  } catch {
+    const diagnosis = cleaned.slice(0, 480) || `Let's trace your question: "${question}".`;
+    const microConcept =
+      'Isolate one failing test case and verify what your function returns on empty or minimal inputs.';
+    const nextExperiment =
+      'Replace NotImplementedError with a minimal working base case and re-run the test suite.';
+    const targetWeakness = 'Stepwise Debugging';
+    return {
+      repaired: true,
+      coaching: {
+        diagnosis,
+        socraticQuestion:
+          'What is the simplest input (for example, an empty list or zero capacity) that your function should handle first?',
+        microConcept,
+        nextExperiment,
+        targetWeakness,
+        videoStoryboard: buildFallbackStoryboard(
+          diagnosis,
+          microConcept,
+          nextExperiment,
+          targetWeakness
+        ),
+      },
+    };
+  }
+}
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let message = '';
@@ -233,18 +426,30 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     const body = (await request.json()) as {
       message?: unknown;
+      question?: unknown;
       history?: unknown;
       modelId?: unknown;
       workspaceContext?: unknown;
       context?: unknown;
+      arena?: unknown;
+      activeFilePath?: unknown;
+      activeFileContent?: unknown;
+      failingTests?: unknown;
+      weaknessSummary?: unknown;
     };
 
-    if (typeof body.message === 'string') {
-      message = body.message.trim().slice(0, 1200);
-    }
+    const rawMessage =
+      typeof body.message === 'string'
+        ? body.message
+        : typeof body.question === 'string'
+        ? body.question
+        : '';
+    message = rawMessage.trim().slice(0, 1200);
+
     if (typeof body.modelId === 'string' && body.modelId.trim()) {
       selectedModel = body.modelId.trim().slice(0, 100);
     }
+
     if (Array.isArray(body.history)) {
       history = body.history
         .filter(
@@ -266,6 +471,29 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       workspaceContext = rawCtx.slice(0, 2800);
     } else if (rawCtx && typeof rawCtx === 'object') {
       workspaceContext = JSON.stringify(rawCtx).slice(0, 2800);
+    } else {
+      const contextParts: string[] = [];
+      if (typeof body.arena === 'string' && body.arena.trim()) {
+        contextParts.push(`Arena: ${body.arena.trim()}`);
+      }
+      if (typeof body.activeFilePath === 'string' && body.activeFilePath.trim()) {
+        contextParts.push(`Active File: ${body.activeFilePath.trim()}`);
+      }
+      if (typeof body.weaknessSummary === 'string' && body.weaknessSummary.trim()) {
+        contextParts.push(`Weakness Summary: ${body.weaknessSummary.trim()}`);
+      }
+      if (Array.isArray(body.failingTests) && body.failingTests.length > 0) {
+        const tests = body.failingTests
+          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          .slice(0, 8);
+        if (tests.length > 0) {
+          contextParts.push(`Failing Tests:\n- ${tests.join('\n- ')}`);
+        }
+      }
+      if (typeof body.activeFileContent === 'string' && body.activeFileContent.trim()) {
+        contextParts.push(`Active Code:\n${body.activeFileContent}`);
+      }
+      workspaceContext = contextParts.join('\n\n').slice(0, 2800);
     }
   } catch {
     return jsonResponse({ ok: false, error: 'Invalid JSON request payload.' }, 400);
@@ -298,9 +526,22 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           url: 'https://api.groq.com/openai/v1/chat/completions',
           model: byokModel || 'openai/gpt-oss-20b',
           apiKey: byokKey,
-          extraBody: { max_completion_tokens: 900 },
+          extraBody: { max_completion_tokens: 4096, reasoning_effort: 'low' },
         },
       ];
+      const requestedGroqModel = byokModel || 'openai/gpt-oss-20b';
+      const groqPool = [
+        { model: 'openai/gpt-oss-20b', label: 'Groq (BYOK - GPT-OSS 20B)' },
+        { model: 'openai/gpt-oss-120b', label: 'Groq (BYOK - GPT-OSS 120B)' },
+        { model: 'qwen/qwen3.8-27b', label: 'Groq (BYOK - Qwen 3.8 27B)' },
+      ];
+      if (groqPool.some((m) => m.model === requestedGroqModel)) {
+        const ordered = [
+          { model: requestedGroqModel, label: 'Groq (BYOK - ' + requestedGroqModel + ')' },
+          ...groqPool.filter((m) => m.model !== requestedGroqModel),
+        ];
+        candidates = ordered.map((m) => ({ ...candidates[0], model: m.model, label: m.label, extraBody: { max_completion_tokens: 4096, reasoning_effort: m.model.startsWith('qwen/') ? 'none' : 'low' } }));
+      }
     } else if (byokProvider === 'openrouter') {
       candidates = [
         {
@@ -313,9 +554,23 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             'HTTP-Referer': referer,
             'X-Title': 'Nikash Tarka Digibot Tutor (BYOK)',
           },
-          extraBody: { max_tokens: 900 },
+          extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
         },
       ];
+      const requestedOrModel = byokModel || 'openrouter/free';
+      if (requestedOrModel === 'openrouter/free' || requestedOrModel.endsWith(':free')) {
+        const freePool = [
+          { model: 'nvidia/nemotron-3.5-lightning:free', label: 'OpenRouter (BYOK - Nemotron 3.5 Lightning)' },
+          { model: 'baidu/ernie-5.5-flash-preview:free', label: 'OpenRouter (BYOK - ERNIE 5.5 Flash)' },
+          { model: 'recursive/flint-v1.1:free', label: 'OpenRouter (BYOK - Flint 1.1)' },
+          { model: 'google/gemma-4-26b-a4b-it:free', label: 'OpenRouter (BYOK - Gemma 4 26B)' },
+          { model: 'openrouter/free', label: 'OpenRouter (BYOK - Free Auto)' },
+        ];
+        const ordered = requestedOrModel === 'openrouter/free'
+          ? freePool
+          : [{ model: requestedOrModel, label: 'OpenRouter (BYOK - ' + requestedOrModel + ')' }, ...freePool.filter((m) => m.model !== requestedOrModel)];
+        candidates = ordered.map((m) => ({ ...candidates[0], model: m.model, label: m.label }));
+      }
     } else if (byokProvider === 'custom') {
       const safeUrl = buildCustomEndpointUrl(byokBaseUrl);
       if (!safeUrl || !byokModel) {
@@ -331,7 +586,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           url: safeUrl,
           model: byokModel,
           apiKey: byokKey,
-          extraBody: { max_tokens: 900 },
+          extraBody: { max_tokens: 1800 },
         },
       ];
     } else {
@@ -365,17 +620,45 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const failoverTrace: FailoverTraceItem[] = [];
   const keySource: 'trust_pool' | 'learner_byok' = isByok ? 'learner_byok' : 'trust_pool';
 
+  const excludeModelsRaw = request.headers.get('X-OpenForge-Exclude-Models')?.trim() || '';
+  if (excludeModelsRaw && candidates.length > 1) {
+    const excludedSet = new Set(
+      excludeModelsRaw.split(',').map((m) => m.trim()).filter(Boolean)
+    );
+    const healthy = candidates.filter((c) => !excludedSet.has(c.model));
+    if (healthy.length > 0) {
+      candidates = healthy;
+    }
+  }
+  const reasoningOverride = request.headers.get('X-OpenForge-Reasoning-Override')?.trim();
+  if (reasoningOverride === 'none' || reasoningOverride === 'minimal') {
+    candidates = candidates.map((c) => ({
+      ...c,
+      extraBody: {
+        ...(c.extraBody || {}),
+        ...(c.id === 'groq'
+          ? { reasoning_effort: c.model.startsWith('qwen/') ? 'none' : 'low' }
+          : c.id === 'openrouter'
+            ? { reasoning: { effort: 'minimal' } }
+            : {}),
+      },
+    }));
+  }
+
   for (const provider of candidates) {
     const startedAt = Date.now();
     try {
       const res = await callProvider(provider, messages);
+      const { coaching, repaired } = parseOrRepairCoaching(res.content, message);
       return jsonResponse({
         ok: true,
-        reply: res.content,
         provider: provider.label,
         model: res.resolvedModel,
         keySource,
         latencyMs: Date.now() - startedAt,
+        repaired,
+        coaching,
+        reply: res.content,
         failoverTrace,
       });
     } catch (err) {

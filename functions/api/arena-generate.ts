@@ -352,8 +352,10 @@ function extractFilesFromRecord(
 ): { ok: true; files: Record<string, string> } | { ok: false; error: string } {
   if (arena === 'arena_1_bare_metal' && typeof record.solutionPy === 'string') {
     const solutionPy = record.solutionPy.trim();
-    const trainTestPy = typeof record.trainTestPy === 'string' ? record.trainTestPy.trim() : '';
-    const hiddenTestPy = typeof record.hiddenTestPy === 'string' ? record.hiddenTestPy.trim() : '';
+    const trainTestPy =
+      typeof record.trainTestPy === 'string' ? normalizeTopLevelTests(record.trainTestPy) : '';
+    const hiddenTestPy =
+      typeof record.hiddenTestPy === 'string' ? normalizeTopLevelTests(record.hiddenTestPy) : '';
 
     if (!solutionPy || !trainTestPy || !hiddenTestPy) {
       return {
@@ -375,8 +377,8 @@ function extractFilesFromRecord(
   if (arena === 'arena_2_hallucination_lab' && typeof record.pipelinePy === 'string') {
     const pipelinePy = record.pipelinePy.trim();
     const helpersPy = typeof record.helpersPy === 'string' ? record.helpersPy.trim() : '';
-    const trainTestPy = typeof record.trainTestPy === 'string' ? record.trainTestPy.trim() : '';
-    const hiddenTestPy = typeof record.hiddenTestPy === 'string' ? record.hiddenTestPy.trim() : '';
+    const trainTestPy = typeof record.trainTestPy === 'string' ? normalizeTopLevelTests(record.trainTestPy) : '';
+    const hiddenTestPy = typeof record.hiddenTestPy === 'string' ? normalizeTopLevelTests(record.hiddenTestPy) : '';
 
     if (!pipelinePy || !helpersPy || !trainTestPy || !hiddenTestPy) {
       return {
@@ -421,6 +423,43 @@ function extractFilesFromRecord(
   return Object.keys(files).length > 0
     ? { ok: true, files }
     : { ok: false, error: 'Missing required Python source and test file fields.' };
+}
+
+function normalizeTopLevelTests(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  if (/^def\s+test_[a-zA-Z0-9_]*\s*\(\s*\)\s*:/m.test(normalized)) {
+    return normalized;
+  }
+
+  // Unwrap unittest.TestCase class methods into column-0 zero-arg functions
+  const lines = normalized.split('\n');
+  const out: string[] = [];
+  let inTestClass = false;
+
+  for (const line of lines) {
+    if (/^\s*import\s+unittest\b/.test(line) || /^\s*from\s+unittest\b/.test(line)) {
+      continue;
+    }
+    if (/^class\s+Test\w*\s*\([^)]*\)\s*:/.test(line)) {
+      inTestClass = true;
+      continue;
+    }
+    if (/^if\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(line)) {
+      break;
+    }
+
+    let next = inTestClass ? line.replace(/^ {1,4}/, '') : line;
+    next = next.replace(
+      /^def\s+(test_[a-zA-Z0-9_]*)\s*\(\s*self\s*\)\s*:/,
+      'def $1():'
+    );
+    next = next.replace(/self\.assertEqual\((.+),\s*(.+)\)/, 'assert ($1) == ($2)');
+    next = next.replace(/self\.assertTrue\((.+)\)/, 'assert bool($1)');
+    next = next.replace(/self\.assertFalse\((.+)\)/, 'assert not bool($1)');
+    out.push(next);
+  }
+
+  return out.join('\n').trim();
 }
 
 function validateArenaDraft(
@@ -523,7 +562,15 @@ function validateArenaDraft(
       .slice(0, 4);
 
     if (hints.length === 0) {
-      return { valid: false, error: 'Include 2-3 non-empty Socratic hints.' };
+      const symptomText =
+        typeof record.bugSymptom === 'string' && record.bugSymptom.trim()
+          ? `Trace why this symptom occurs: ${record.bugSymptom.trim()}`
+          : 'Trace the failing test input step by step against the core algorithmic invariant.';
+      hints.push(
+        symptomText,
+        'Compare the happy-path inputs in tests/test_train.py against the failing boundary cases in tests/test_hidden_edge_cases.py.',
+        'Check whether any helper assumption, off-by-one bound, or pruning rule silently drops valid cases.'
+      );
     }
 
     const bugSymptom =
@@ -581,7 +628,7 @@ async function callProvider(
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<{ content: string; resolvedModel: string }> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 28000);
+  const timeoutId = setTimeout(() => controller.abort(), 55000);
 
   try {
     const response = await fetch(provider.url, {
@@ -608,6 +655,8 @@ async function callProvider(
     }
 
     const payload = (await response.json()) as ChatCompletionResponse;
+    const embeddedErr = (payload as { error?: { message?: string } }).error?.message;
+    if (embeddedErr) throw new Error(embeddedErr);
     const content = payload.choices?.[0]?.message?.content;
     if (!content || typeof content !== 'string') {
       throw new Error('Empty completion content returned by model.');
@@ -700,7 +749,7 @@ function buildTrustPool(
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
           'X-Title': 'Nikash Tarka Arena Generator',
         },
-        extraBody: { max_tokens: 2800 },
+        extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
       }
     : null;
 
@@ -844,9 +893,22 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
           url: 'https://api.groq.com/openai/v1/chat/completions',
           model: byokModel || 'openai/gpt-oss-20b',
           apiKey: byokKey,
-          extraBody: { max_completion_tokens: 2800 },
+          extraBody: { max_completion_tokens: 4096, reasoning_effort: 'low' },
         },
       ];
+      const requestedGroqModel = byokModel || 'openai/gpt-oss-20b';
+      const groqPool = [
+        { model: 'openai/gpt-oss-20b', label: 'Groq (BYOK - GPT-OSS 20B)' },
+        { model: 'openai/gpt-oss-120b', label: 'Groq (BYOK - GPT-OSS 120B)' },
+        { model: 'qwen/qwen3.8-27b', label: 'Groq (BYOK - Qwen 3.8 27B)' },
+      ];
+      if (groqPool.some((m) => m.model === requestedGroqModel)) {
+        const ordered = [
+          { model: requestedGroqModel, label: 'Groq (BYOK - ' + requestedGroqModel + ')' },
+          ...groqPool.filter((m) => m.model !== requestedGroqModel),
+        ];
+        candidates = ordered.map((m) => ({ ...candidates[0], model: m.model, label: m.label, extraBody: { max_completion_tokens: 4096, reasoning_effort: m.model.startsWith('qwen/') ? 'none' : 'low' } }));
+      }
     } else if (byokProvider === 'openrouter') {
       candidates = [
         {
@@ -859,9 +921,23 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
             'X-Title': 'Nikash Tarka Arena Generator (BYOK)',
           },
-          extraBody: { max_tokens: 2800 },
+          extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
         },
       ];
+      const requestedOrModel = byokModel || 'openrouter/free';
+      if (requestedOrModel === 'openrouter/free' || requestedOrModel.endsWith(':free')) {
+        const freePool = [
+          { model: 'nvidia/nemotron-3.5-lightning:free', label: 'OpenRouter (BYOK - Nemotron 3.5 Lightning)' },
+          { model: 'baidu/ernie-5.5-flash-preview:free', label: 'OpenRouter (BYOK - ERNIE 5.5 Flash)' },
+          { model: 'recursive/flint-v1.1:free', label: 'OpenRouter (BYOK - Flint 1.1)' },
+          { model: 'google/gemma-4-26b-a4b-it:free', label: 'OpenRouter (BYOK - Gemma 4 26B)' },
+          { model: 'openrouter/free', label: 'OpenRouter (BYOK - Free Auto)' },
+        ];
+        const ordered = requestedOrModel === 'openrouter/free'
+          ? freePool
+          : [{ model: requestedOrModel, label: 'OpenRouter (BYOK - ' + requestedOrModel + ')' }, ...freePool.filter((m) => m.model !== requestedOrModel)];
+        candidates = ordered.map((m) => ({ ...candidates[0], model: m.model, label: m.label }));
+      }
     } else if (byokProvider === 'custom') {
       const safeUrl = buildCustomEndpointUrl(byokBaseUrl);
       if (!safeUrl || !byokModel) {
@@ -940,6 +1016,31 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   const failoverTrace: FailoverTraceItem[] = [];
   const keySource: 'trust_pool' | 'learner_byok' = isByok ? 'learner_byok' : 'trust_pool';
+
+  const excludeModelsRaw = request.headers.get('X-OpenForge-Exclude-Models')?.trim() || '';
+  if (excludeModelsRaw && candidates.length > 1) {
+    const excludedSet = new Set(
+      excludeModelsRaw.split(',').map((m) => m.trim()).filter(Boolean)
+    );
+    const healthy = candidates.filter((c) => !excludedSet.has(c.model));
+    if (healthy.length > 0) {
+      candidates = healthy;
+    }
+  }
+  const reasoningOverride = request.headers.get('X-OpenForge-Reasoning-Override')?.trim();
+  if (reasoningOverride === 'none' || reasoningOverride === 'minimal') {
+    candidates = candidates.map((c) => ({
+      ...c,
+      extraBody: {
+        ...(c.extraBody || {}),
+        ...(c.id === 'groq'
+          ? { reasoning_effort: c.model.startsWith('qwen/') ? 'none' : 'low' }
+          : c.id === 'openrouter'
+            ? { reasoning: { effort: 'minimal' } }
+            : {}),
+      },
+    }));
+  }
 
   for (const provider of candidates) {
     const startedAt = Date.now();

@@ -1,3 +1,4 @@
+import { classifyFailure, extractFailingLineEvidence, repairArenaFilesLocally, saveDiagnosticBundle } from '@/diagnostics/autoHealer';
 import {
   createContext,
   useCallback,
@@ -109,6 +110,8 @@ import {
   cloneLayoutNode,
   countPanels,
 } from '@/workbench/defaultLayout';
+
+import { tracedFetch } from '@/diagnostics/networkTap';
 
 export interface ToastNotice {
   id: number;
@@ -1719,7 +1722,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     ): Promise<ArenaGenerateApiResponse> => {
       try {
         setTokenBudget(recordClientTokenUsage('arena_generate', isByokActive));
-        const response = await fetch('/api/arena-generate', {
+        const response = await tracedFetch('/api/arena-generate', {
+          surface: arena,
           method: 'POST',
           headers: buildByokHeaders(),
           body: JSON.stringify({
@@ -1791,7 +1795,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     ): Promise<GuardrailGenerateApiResponse> => {
       try {
         setTokenBudget(recordClientTokenUsage('guardrail_generate', isByokActive));
-        const response = await fetch('/api/guardrail-generate', {
+        const response = await tracedFetch('/api/guardrail-generate', {
+          surface: 'arena_3_guardrails',
           method: 'POST',
           headers: buildByokHeaders(),
           body: JSON.stringify({
@@ -1864,7 +1869,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     ): Promise<MonitorApiResponse> => {
       try {
         setTokenBudget(recordClientTokenUsage('arena_monitor', isByokActive));
-        const response = await fetch('/api/arena-monitor', {
+        const response = await tracedFetch('/api/arena-monitor', {
+          surface: arena,
           method: 'POST',
           headers: buildByokHeaders(),
           body: JSON.stringify({
@@ -2042,7 +2048,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             setGenerationStage(
               `Autonomous Monitor diagnosing & patching workspace (pass ${monitorPass}/2)...`
             );
-            const prevError = fallbackReason;
+            const lineEvidence = extractFailingLineEvidence(fallbackReason, candidate.files);
+            const prevError = lineEvidence ? `${fallbackReason}\n\n${lineEvidence}` : fallbackReason;
             const monitorRes = await requestMonitorPatch(
               arena,
               topic,
@@ -2057,7 +2064,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               break;
             }
 
-            const mergedFiles = { ...candidate.files, ...monitorRes.patchedFiles };
+            const mergedFiles = repairArenaFilesLocally({ ...candidate.files, ...monitorRes.patchedFiles }, candidate.hints).files;
             const safetyHeal = healWorkspaceDeterministically(arena, mergedFiles, prevError);
             const finalFiles = safetyHeal.healed ? safetyHeal.files : mergedFiles;
             const nextFolders = Array.from(
@@ -2112,6 +2119,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           fallbackReason = firstApi.error;
         }
 
+        saveDiagnosticBundle(arena, classifyFailure(fallbackReason), fallbackReason);
         setGenerationStage('Loading Pyodide-verified offline fallback mission...');
         const fallback = pickFallbackChallenge(arena, topic, difficulty);
         const fallbackReport = await verifyChallengePreflight(fallback, totalGateAttempts + 1);
@@ -2258,7 +2266,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             setGenerationStage(
               `Autonomous Monitor patching guardrail lab (pass ${monitorPass}/2)...`
             );
-            const prevError = fallbackReason;
+            const lineEvidence = extractFailingLineEvidence(fallbackReason, candidate.files);
+            const prevError = lineEvidence ? `${fallbackReason}\n\n${lineEvidence}` : fallbackReason;
             const monitorRes = await requestMonitorPatch(
               'arena_3_guardrails',
               topic,
@@ -2273,7 +2282,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
               break;
             }
 
-            const mergedFiles = { ...candidate.files, ...monitorRes.patchedFiles };
+            const mergedFiles = repairArenaFilesLocally({ ...candidate.files, ...monitorRes.patchedFiles }, candidate.hints).files;
             const safetyHeal = healWorkspaceDeterministically(
               'arena_3_guardrails',
               mergedFiles,
@@ -2385,7 +2394,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
       try {
         setTokenBudget(recordClientTokenUsage('curriculum', isByokActive));
-        const response = await fetch('/api/arena-curriculum', {
+        const response = await tracedFetch('/api/arena-curriculum', {
+          surface: arena,
           method: 'POST',
           headers: buildByokHeaders(),
           body: JSON.stringify({
@@ -2509,7 +2519,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
       try {
         setTokenBudget(recordClientTokenUsage('curriculum', isByokActive));
-        const response = await fetch('/api/arena-curriculum', {
+        const response = await tracedFetch('/api/arena-curriculum', {
+          surface: arena,
           method: 'POST',
           headers: buildByokHeaders(),
           body: JSON.stringify({

@@ -204,7 +204,34 @@ function normalizeGuardrailImports(files: Record<string, string>): void {
       );
   }
 }
+function normalizeTopLevelTests(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  if (/^def\s+test_[a-zA-Z0-9_]*\s*\(\s*\)\s*(?:->\s*None)?\s*:/m.test(normalized)) {
+    return normalized;
+  }
 
+  const lines = normalized.split('\n');
+  const out: string[] = [];
+  let inTestClass = false;
+
+  for (const line of lines) {
+    if (/^\s*import\s+unittest\b/.test(line) || /^\s*from\s+unittest\b/.test(line)) continue;
+    if (/^class\s+Test\w*\s*\([^)]*\)\s*:/.test(line)) {
+      inTestClass = true;
+      continue;
+    }
+    if (/^if\s+__name__\s*==\s*['"]__main__['"]\s*:/.test(line)) break;
+
+    let next = inTestClass ? line.replace(/^ {1,4}/, '') : line;
+    next = next.replace(/^def\s+(test_[a-zA-Z0-9_]*)\s*\(\s*self\s*\)\s*:/, 'def $1():');
+    next = next.replace(/self\.assertEqual\((.+),\s*(.+)\)/, 'assert ($1) == ($2)');
+    next = next.replace(/self\.assertTrue\((.+)\)/, 'assert bool($1)');
+    next = next.replace(/self\.assertFalse\((.+)\)/, 'assert not bool($1)');
+    out.push(next);
+  }
+
+  return out.join('\n').trim();
+}
 function checkTopLevelTestFunctions(files: Record<string, string>): string | null {
   const topLevelTestRx = /^def\s+test_[a-zA-Z0-9_]*\s*\(\s*\)\s*(?:->\s*None)?\s*:/gm;
 
@@ -415,6 +442,11 @@ function validateGuardrailDraft(rawText: string): {
     }
 
     normalizeGuardrailImports(files);
+    for (const key of Object.keys(files)) {
+      if (isTrainTestFile(key) || isHiddenTestFile(key)) {
+        files[key] = normalizeTopLevelTests(files[key]);
+      }
+    }
 
     const filePaths = Object.keys(files);
     const trainTests = filePaths.filter(isTrainTestFile);
@@ -461,7 +493,11 @@ function validateGuardrailDraft(rawText: string): {
       .slice(0, 4);
 
     if (hints.length === 0) {
-      return { valid: false, error: 'Include 2-3 non-empty Socratic hints.' };
+      hints.push(
+        `Review the threat model first: ${threatModel.slice(0, 140)}`,
+        'Make all benign baseline checks in tests/test_train.py pass without over-blocking valid inputs.',
+        'Inspect boundary encodings, malformed payloads, and adversarial bypasses targeted by tests/test_hidden_adversarial.py.'
+      );
     }
 
     return {
@@ -506,7 +542,7 @@ async function callProvider(
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<{ content: string; resolvedModel: string }> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 28000);
+  const timeoutId = setTimeout(() => controller.abort(), 55000);
 
   try {
     const response = await fetch(provider.url, {
@@ -533,6 +569,8 @@ async function callProvider(
     }
 
     const payload = (await response.json()) as ChatCompletionResponse;
+    const embeddedErr = (payload as { error?: { message?: string } }).error?.message;
+    if (embeddedErr) throw new Error(embeddedErr);
     const content = payload.choices?.[0]?.message?.content;
     if (!content || typeof content !== 'string') {
       throw new Error('Empty completion content returned by model.');
@@ -618,7 +656,7 @@ function buildTrustPool(env: Env, selectedModel: string): CandidateProvider[] {
           'HTTP-Referer': 'https://openforge-ai.pages.dev',
           'X-Title': 'Nikash Tarka Arena 3 Guardrails',
         },
-        extraBody: { max_tokens: 2800 },
+        extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
       }
     : null;
 
@@ -734,16 +772,54 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   if (isByok) {
     if (byokProvider === 'groq') {
+      const strictSchemaFormat = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'arena3_guardrail_draft',
+          strict: true,
+          schema: GUARDRAIL_STRICT_SCHEMA,
+        },
+      };
+      const requestedGroqModel = byokModel || 'openai/gpt-oss-20b';
       candidates = [
         {
           id: 'groq',
           label: 'Groq (BYOK)',
           url: 'https://api.groq.com/openai/v1/chat/completions',
-          model: byokModel || 'openai/gpt-oss-20b',
+          model: requestedGroqModel,
           apiKey: byokKey,
-          extraBody: { max_completion_tokens: 2800 },
+          extraBody: {
+            max_completion_tokens: 4096,
+            reasoning_effort: requestedGroqModel.startsWith('qwen/') ? 'none' : 'low',
+            ...(requestedGroqModel.startsWith('openai/gpt-oss-')
+              ? { response_format: strictSchemaFormat }
+              : {}),
+          },
         },
       ];
+      const groqPool = [
+        { model: 'openai/gpt-oss-20b', label: 'Groq (BYOK - GPT-OSS 20B)' },
+        { model: 'openai/gpt-oss-120b', label: 'Groq (BYOK - GPT-OSS 120B)' },
+        { model: 'qwen/qwen3.8-27b', label: 'Groq (BYOK - Qwen 3.8 27B)' },
+      ];
+      if (groqPool.some((m) => m.model === requestedGroqModel)) {
+        const ordered = [
+          { model: requestedGroqModel, label: 'Groq (BYOK - ' + requestedGroqModel + ')' },
+          ...groqPool.filter((m) => m.model !== requestedGroqModel),
+        ];
+        candidates = ordered.map((m) => ({
+          ...candidates[0],
+          model: m.model,
+          label: m.label,
+          extraBody: {
+            max_completion_tokens: 4096,
+            reasoning_effort: m.model.startsWith('qwen/') ? 'none' : 'low',
+            ...(m.model.startsWith('openai/gpt-oss-')
+              ? { response_format: strictSchemaFormat }
+              : {}),
+          },
+        }));
+      }
     } else if (byokProvider === 'openrouter') {
       candidates = [
         {
@@ -756,9 +832,23 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
             'HTTP-Referer': 'https://openforge-ai.pages.dev',
             'X-Title': 'Nikash Tarka Arena 3 Guardrails (BYOK)',
           },
-          extraBody: { max_tokens: 2800 },
+          extraBody: { max_tokens: 4096, reasoning: { effort: 'minimal' }, provider: { sort: 'throughput' } },
         },
       ];
+      const requestedOrModel = byokModel || 'openrouter/free';
+      if (requestedOrModel === 'openrouter/free' || requestedOrModel.endsWith(':free')) {
+        const freePool = [
+          { model: 'nvidia/nemotron-3.5-lightning:free', label: 'OpenRouter (BYOK - Nemotron 3.5 Lightning)' },
+          { model: 'baidu/ernie-5.5-flash-preview:free', label: 'OpenRouter (BYOK - ERNIE 5.5 Flash)' },
+          { model: 'recursive/flint-v1.1:free', label: 'OpenRouter (BYOK - Flint 1.1)' },
+          { model: 'google/gemma-4-26b-a4b-it:free', label: 'OpenRouter (BYOK - Gemma 4 26B)' },
+          { model: 'openrouter/free', label: 'OpenRouter (BYOK - Free Auto)' },
+        ];
+        const ordered = requestedOrModel === 'openrouter/free'
+          ? freePool
+          : [{ model: requestedOrModel, label: 'OpenRouter (BYOK - ' + requestedOrModel + ')' }, ...freePool.filter((m) => m.model !== requestedOrModel)];
+        candidates = ordered.map((m) => ({ ...candidates[0], model: m.model, label: m.label }));
+      }
     } else if (byokProvider === 'custom') {
       const safeUrl = buildCustomEndpointUrl(byokBaseUrl);
       if (!safeUrl || !byokModel) {
@@ -781,7 +871,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return jsonResponse({ ok: false, error: 'Unsupported BYOK provider.' }, 400);
     }
   } else {
-    candidates = buildTrustPool(env, selectedModel);
+    return jsonResponse(
+      {
+        ok: false,
+        code: 'BYOK_REQUIRED',
+        error:
+          'Trust Pool is disabled. Open BYOK Settings and connect your own API key (Groq free tier recommended).',
+      },
+      401
+    );
   }
 
   if (candidates.length === 0) {
@@ -834,6 +932,31 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   const failoverTrace: FailoverTraceItem[] = [];
   const keySource: 'trust_pool' | 'learner_byok' = isByok ? 'learner_byok' : 'trust_pool';
+
+  const excludeModelsRaw = request.headers.get('X-OpenForge-Exclude-Models')?.trim() || '';
+  if (excludeModelsRaw && candidates.length > 1) {
+    const excludedSet = new Set(
+      excludeModelsRaw.split(',').map((m) => m.trim()).filter(Boolean)
+    );
+    const healthy = candidates.filter((c) => !excludedSet.has(c.model));
+    if (healthy.length > 0) {
+      candidates = healthy;
+    }
+  }
+  const reasoningOverride = request.headers.get('X-OpenForge-Reasoning-Override')?.trim();
+  if (reasoningOverride === 'none' || reasoningOverride === 'minimal') {
+    candidates = candidates.map((c) => ({
+      ...c,
+      extraBody: {
+        ...(c.extraBody || {}),
+        ...(c.id === 'groq'
+          ? { reasoning_effort: c.model.startsWith('qwen/') ? 'none' : 'low' }
+          : c.id === 'openrouter'
+            ? { reasoning: { effort: 'minimal' } }
+            : {}),
+      },
+    }));
+  }
 
   for (const provider of candidates) {
     const startedAt = Date.now();

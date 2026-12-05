@@ -5,7 +5,7 @@ interface Env {
 }
 
 interface ProviderConfig {
-  id: 'groq' | 'cerebras' | 'openrouter';
+  id: 'groq' | 'cerebras' | 'openrouter' | 'custom';
   label: string;
   url: string;
   model: string;
@@ -64,6 +64,16 @@ function hasSecret(value?: string): boolean {
   );
 }
 
+function maskFingerprint(key: string): string {
+  const trimmed = key.trim();
+  return trimmed.length <= 6 ? '••••' : `••••${trimmed.slice(-4)}`;
+}
+
+function normalizeCustomCompletionsUrl(baseUrl: string): string {
+  const clean = baseUrl.trim().replace(/\/+$/, '');
+  return clean.endsWith('/chat/completions') ? clean : `${clean}/chat/completions`;
+}
+
 function cleanModelOutput(raw: string): string {
   const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   const fenced = withoutThink.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
@@ -114,9 +124,9 @@ async function extractErrorDetail(response: Response): Promise<string> {
     try {
       const parsed = JSON.parse(text) as { error?: { message?: string }; message?: string };
       const msg = parsed.error?.message || parsed.message || text;
-      return msg.replace(/\s+/g, ' ').trim().slice(0, 140);
+      return msg.replace(/\s+/g, ' ').trim().slice(0, 160);
     } catch {
-      return text.replace(/\s+/g, ' ').trim().slice(0, 140);
+      return text.replace(/\s+/g, ' ').trim().slice(0, 160);
     }
   } catch {
     return '';
@@ -128,7 +138,7 @@ async function callOpenAICompatible(
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<{ content: string; resolvedModel: string }> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 20000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     const response = await fetch(provider.url, {
@@ -169,6 +179,85 @@ async function callOpenAICompatible(
   }
 }
 
+function resolveStrictByokProvider(request: Request): {
+  present: boolean;
+  provider?: ProviderConfig;
+  fingerprint?: string;
+  error?: string;
+} {
+  const rawKey = (request.headers.get('X-OpenForge-BYOK-Key') ?? '').trim();
+  if (!rawKey) return { present: false };
+
+  const rawProvider = (request.headers.get('X-OpenForge-BYOK-Provider') ?? 'groq')
+    .trim()
+    .toLowerCase();
+  const rawModel = (request.headers.get('X-OpenForge-BYOK-Model') ?? '').trim();
+  const rawBaseUrl = (request.headers.get('X-OpenForge-BYOK-BaseUrl') ?? '').trim();
+  const fingerprint = maskFingerprint(rawKey);
+
+  if (rawProvider === 'openrouter') {
+    return {
+      present: true,
+      fingerprint,
+      provider: {
+        id: 'openrouter',
+        label: 'OpenRouter (Your BYOK)',
+        url: 'https://openrouter.ai/api/v1/chat/completions',
+        model: rawModel || 'openrouter/free',
+        apiKey: rawKey,
+        extraHeaders: {
+          'HTTP-Referer': request.headers.get('Origin') || 'https://nikashtarka.com',
+          'X-Title': 'Nikash Tarka BYOK Verification',
+        },
+        extraBody: { max_tokens: 8192 },
+      },
+    };
+  }
+
+  if (rawProvider === 'groq') {
+    return {
+      present: true,
+      fingerprint,
+      provider: {
+        id: 'groq',
+        label: 'Groq (Your BYOK)',
+        url: 'https://api.groq.com/openai/v1/chat/completions',
+        model: rawModel || 'openai/gpt-oss-20b',
+        apiKey: rawKey,
+        extraBody: { max_completion_tokens: 512 },
+      },
+    };
+  }
+
+  if (rawProvider === 'custom') {
+    if (!rawBaseUrl.startsWith('https://')) {
+      return {
+        present: true,
+        fingerprint,
+        error: 'Custom BYOK Base URL must start with https://',
+      };
+    }
+    return {
+      present: true,
+      fingerprint,
+      provider: {
+        id: 'custom',
+        label: 'Custom Endpoint (Your BYOK)',
+        url: normalizeCustomCompletionsUrl(rawBaseUrl),
+        model: rawModel || 'gpt-4o-mini',
+        apiKey: rawKey,
+        extraBody: { max_tokens: 512 },
+      },
+    };
+  }
+
+  return {
+    present: true,
+    fingerprint,
+    error: `Unsupported BYOK provider "${rawProvider}".`,
+  };
+}
+
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let userPrompt =
     'Confirm Nikash Tarka relay connectivity and share one clean Python debugging tip.';
@@ -182,7 +271,26 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     // Allow empty POST body with default diagnostic prompt.
   }
 
-  const allProviders: ProviderConfig[] = [
+  // STRICT BYOK ISOLATION: If learner supplies a BYOK key, NEVER fall back to Trust Pool.
+  const byokCheck = resolveStrictByokProvider(request);
+  const keySource: 'learner_byok' | 'trust_pool' = byokCheck.present
+    ? 'learner_byok'
+    : 'trust_pool';
+
+  if (byokCheck.present && byokCheck.error) {
+    return jsonResponse(
+      {
+        ok: false,
+        keySource: 'learner_byok',
+        keyFingerprint: byokCheck.fingerprint,
+        code: 'INVALID_BYOK_CONFIG',
+        error: byokCheck.error,
+      },
+      400
+    );
+  }
+
+  const trustPool: ProviderConfig[] = [
     {
       id: 'groq',
       label: 'Groq',
@@ -211,7 +319,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       model: 'openrouter/free',
       apiKey: env.OPENROUTER_API_KEY,
       extraHeaders: {
-        'HTTP-Referer': 'https://openforge-ai.pages.dev',
+        'HTTP-Referer': 'https://nikashtarka.com',
         'X-Title': 'Nikash Tarka Stage 1 Relay',
       },
       extraBody: {
@@ -220,17 +328,25 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     },
   ];
 
-  const providerPool: ProviderConfig[] = allProviders.filter((p) =>
-    hasSecret(p.apiKey)
-  );
+  const providerPool: ProviderConfig[] =
+  byokCheck.present && byokCheck.provider
+    ? byokCheck.provider.id === 'openrouter' && byokCheck.provider.model === 'openrouter/free'
+      ? [
+          byokCheck.provider,
+          { ...byokCheck.provider, label: 'OpenRouter (Your BYOK • Retry 1)' },
+          { ...byokCheck.provider, label: 'OpenRouter (Your BYOK • Retry 2)' },
+        ]
+      : [byokCheck.provider]
+    : trustPool.filter((p) => hasSecret(p.apiKey));
 
   if (providerPool.length === 0) {
     return jsonResponse(
       {
         ok: false,
+        keySource,
         code: 'NO_PROVIDERS_CONFIGURED',
         error:
-          'No free-tier AI provider keys are configured on the server yet. Add at least one key in .dev.vars (local) or Cloudflare Pages Secrets (production) during Batch 3.',
+          'No free-tier AI provider keys are configured on the server yet. Add at least one key in .dev.vars (local) or Cloudflare Pages Secrets (production).',
       },
       503
     );
@@ -250,6 +366,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       if (firstCheck.valid && firstCheck.data) {
         return jsonResponse({
           ok: true,
+          keySource,
+          keyFingerprint: byokCheck.fingerprint,
           provider: provider.label,
           model: initial.resolvedModel,
           latencyMs: Date.now() - startedAt,
@@ -274,6 +392,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       if (secondCheck.valid && secondCheck.data) {
         return jsonResponse({
           ok: true,
+          keySource,
+          keyFingerprint: byokCheck.fingerprint,
           provider: provider.label,
           model: repair.resolvedModel,
           latencyMs: Date.now() - startedAt,
@@ -300,8 +420,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   return jsonResponse(
     {
       ok: false,
-      code: 'ALL_PROVIDERS_FAILED',
-      error: 'All configured open-weight providers failed or timed out.',
+      keySource,
+      keyFingerprint: byokCheck.fingerprint,
+      code: byokCheck.present ? 'BYOK_VERIFICATION_FAILED' : 'ALL_PROVIDERS_FAILED',
+      error: byokCheck.present
+        ? failoverTrace[0]?.reason || 'Your BYOK key failed verification (no Trust Pool fallback used).'
+        : 'All configured open-weight providers failed or timed out.',
       failoverTrace,
     },
     502
