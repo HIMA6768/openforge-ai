@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, X } from 'lucide-react';
-import { AGENTIC_NOTICE_SEEN_KEY, AgenticNoticeModal, DiagnosticsPacingToast } from '@/components/AgenticNoticeModal';
+import { AgenticNoticeModal, DiagnosticsPacingToast } from '@/components/AgenticNoticeModal';
 import ByokModal from '@/components/ByokModal';
 import FirstVisitGuide, { FIRST_VISIT_GUIDE_KEY } from '@/components/FirstVisitGuide';
 import InteractiveTour, { STUDIO_TOUR_SEEN_KEY } from '@/components/InteractiveTour';
@@ -63,6 +63,7 @@ function StudioShell() {
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [tourOpen, setTourOpen] = useState<boolean>(false);
   const [agenticNoticeOpen, setAgenticNoticeOpen] = useState<boolean>(false);
+  const [agenticNoticeAck, setAgenticNoticeAck] = useState<boolean>(false);
 
   // Handle OpenRouter 1-click OAuth callback OR restore saved local BYOK key
   useEffect(() => {
@@ -132,20 +133,19 @@ function StudioShell() {
     }
   }, [showLanding, guideOpen, byokModalOpen, isByokActive]);
 
-  // Show Agentic Studio Notice strictly after BYOK, Guide, and First-Time Tour are all gone
+  // Show Agentic Studio Notice every time Studio is opened (after BYOK, Guide, and Tour close)
   useEffect(() => {
-    if (showLanding || !isByokActive || byokModalOpen || guideOpen || tourOpen) return;
+    if (showLanding || !isByokActive || byokModalOpen || guideOpen || tourOpen || agenticNoticeAck) return;
     try {
       const tourSeen = Boolean(window.localStorage.getItem(STUDIO_TOUR_SEEN_KEY));
-      const noticeSeen = Boolean(window.sessionStorage.getItem(AGENTIC_NOTICE_SEEN_KEY));
-      if (tourSeen && !noticeSeen) {
+      if (tourSeen) {
         const timer = window.setTimeout(() => setAgenticNoticeOpen(true), 350);
         return () => window.clearTimeout(timer);
       }
     } catch {
       // Ignore storage errors
     }
-  }, [showLanding, isByokActive, byokModalOpen, guideOpen, tourOpen]);
+  }, [showLanding, isByokActive, byokModalOpen, guideOpen, tourOpen, agenticNoticeAck]);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -209,6 +209,8 @@ function StudioShell() {
 
   const handleReturnHome = () => {
     setTourOpen(false);
+    setAgenticNoticeOpen(false);
+    setAgenticNoticeAck(false);
     window.history.replaceState(null, '', window.location.pathname);
     setShowLanding(true);
   };
@@ -249,7 +251,7 @@ function StudioShell() {
 
           <InteractiveTour open={tourOpen} onClose={() => setTourOpen(false)} />
 
-          <AgenticNoticeModal open={agenticNoticeOpen} onClose={() => setAgenticNoticeOpen(false)} />
+          <AgenticNoticeModal open={agenticNoticeOpen} onClose={() => { setAgenticNoticeOpen(false); setAgenticNoticeAck(true); }} />
 
           <DiagnosticsPacingToast />
 

@@ -6,18 +6,15 @@ import {
   Clock,
   Cpu,
   Lock,
-  Moon,
   Play,
   Shield,
   Sparkles,
-  Sun,
   Swords,
   Terminal,
   Zap,
 } from 'lucide-react';
 import { AlpanaBorderStrip, AlpanaMandala } from '@/components/AlpanaMotif';
 import PlatformPreviewOverlay from '@/components/PlatformPreviewOverlay';
-import { useWorkspace } from '@/context/WorkspaceContext';
 import type { ArenaMode } from '@/types/arena';
 
 interface LandingPageProps {
@@ -109,7 +106,6 @@ export default function LandingPage({
   onEnterWorkbench,
   onOpenGuide,
 }: LandingPageProps) {
-  const { darkMode, toggleDarkMode } = useWorkspace();
   const [expandedPreview, setExpandedPreview] = useState<boolean>(false);
 
   return (
@@ -156,14 +152,7 @@ export default function LandingPage({
               <span className="hidden sm:inline">Student Guide</span>
             </button>
 
-            <button
-              type="button"
-              onClick={toggleDarkMode}
-              aria-label="Toggle light or dark theme"
-              className="p-2 rounded-lg border border-amber-900/15 dark:border-[#1E293B] bg-white/80 dark:bg-[#111827] text-slate-600 dark:text-slate-300 hover:border-[#F59E0B] hover:text-[#F59E0B] transition-colors"
-            >
-              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
+            
 
             <button
               type="button"
