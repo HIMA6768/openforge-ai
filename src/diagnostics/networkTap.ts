@@ -8,11 +8,15 @@ import {
 import {
   emitDiagnosticsPacing,
   getGroqCooldownSnapshot,
+  getMsUntilUtcMidnight,
+  isDailyRateLimitError,
   isGroqCooldownEnabled,
+  markGroqDailyExhausted,
   markGroqWindowSaturated,
   parseGroqRetryDelayMs,
   recordGroqTokenUsage,
   sleepWithDiagnosticsPacing,
+  syncGroqRateLimitHeaders,
 } from './groqCooldown';
 import type { DiagnosticSurface, FailoverTraceEntry, NetworkTraceEntry } from './types';
 
@@ -58,7 +62,9 @@ function isGroqRateLimitFailure(
     errorSummary || '',
     ...(failoverTrace || []).map((t) => t.reason || ''),
   ].join(' ');
-  return /HTTP 429|rate.?limit|tokens per minute|TPM|try again in/i.test(combined);
+  return /HTTP 429|rate.?limit|tokens per minute|requests per minute|tokens per day|requests per day|TPM|RPM|TPD|RPD|try again in/i.test(
+    combined
+  );
 }
 
 export interface TracedFetchOptions extends RequestInit {
@@ -67,11 +73,6 @@ export interface TracedFetchOptions extends RequestInit {
   skipCircuitExclude?: boolean;
 }
 
-/**
- * Drop-in fetch wrapper for Nikash Tarka /api/* routes.
- * Proactively paces Groq 8K TPM cooldowns and retries across simultaneous cooldown windows
- * so users receive valid output (with a transparent delay) instead of premature fallback banners.
- */
 export async function tracedFetch(
   input: string,
   options: TracedFetchOptions
@@ -85,14 +86,26 @@ export async function tracedFetch(
   const maxCycles = pacingEnabled ? MAX_COOLDOWN_CYCLES : 1;
 
   for (let cycle = 1; cycle <= maxCycles; cycle += 1) {
-    // 1. Proactive pre-flight pacing if the active Groq model is already in cooldown
+    // 1. Pre-flight check across all 4 Groq limits (RPM, TPM, RPD, TPD)
     if (pacingEnabled) {
       const snap = getGroqCooldownSnapshot(requestedModel);
-      if (snap.isCoolingDown && snap.cooldownRemainingSec > 0) {
+      if (snap.isDailyExhausted) {
+        // Daily cap reached: exclude this model until UTC midnight so backend fails over immediately
+        tripCircuit(
+          requestedModel,
+          'groq',
+          `Daily quota exhausted (${snap.limitingFactor.toUpperCase()})`,
+          getMsUntilUtcMidnight()
+        );
+      } else if (snap.isCoolingDown && snap.cooldownRemainingSec > 0) {
+        const limitLabel =
+          snap.limitingFactor === 'rpm'
+            ? `RPM (${snap.usedRequestsInWindow}/${snap.limitRequestsPerMin} req)`
+            : `TPM (${snap.usedTokensInWindow}/${snap.limitTokensPerMin} tok)`;
         await sleepWithDiagnosticsPacing(
           (snap.cooldownRemainingSec + 1) * 1000,
           surface,
-          `Groq 8K TPM window cooling down (${snap.usedTokensInWindow}/${snap.limitTokensPerMin} tok) — resuming automatically`,
+          `Groq ${limitLabel} window cooling down — resuming automatically`,
           cycle,
           maxCycles
         );
@@ -146,24 +159,54 @@ export async function tracedFetch(
             ? `HTTP ${response.status} ${response.statusText}`
             : undefined;
 
+      const activeModel = model || requestedModel;
+
       if (isGroqByok) {
         const estTokens = surface === 'digibot' ? 1400 : 2800;
-        recordGroqTokenUsage(model || requestedModel, estTokens);
+        recordGroqTokenUsage(activeModel, estTokens);
+        syncGroqRateLimitHeaders(activeModel, response.headers);
       }
 
       const rateLimited = isGroqRateLimitFailure(response.status, errorSummary, failoverTrace);
+      const combinedReasons = [
+        errorSummary || '',
+        ...(failoverTrace || []).map((t) => t.reason || ''),
+      ].join(' ');
 
-      // 2. Cross-cooldown autonomous recovery: wait out Groq's reset window and retry
+      // 2. Autonomous recovery: failover immediately on RPD/TPD, or sleep & retry on RPM/TPM
       if (pacingEnabled && rateLimited && cycle < maxCycles) {
-        markGroqWindowSaturated(model || requestedModel);
-
         const parsedHintMs =
           retryAfterMs ??
           parseResetDurationMs(resetTokensRaw) ??
-          parseGroqRetryDelayMs(errorSummary) ??
-          parseGroqRetryDelayMs(failoverTrace?.map((t) => t.reason).join(' ')) ??
+          parseGroqRetryDelayMs(combinedReasons) ??
           (cycle === 1 ? 18_000 : 32_000);
 
+        if (isDailyRateLimitError(combinedReasons, parsedHintMs)) {
+          markGroqDailyExhausted(activeModel);
+          tripCircuit(
+            activeModel,
+            'groq',
+            'Daily Groq RPD/TPD limit reached — switching to sibling model',
+            getMsUntilUtcMidnight()
+          );
+          pushTrace({
+            id,
+            timestamp: Date.now(),
+            surface,
+            endpoint: input,
+            method: (rest.method || 'GET').toUpperCase(),
+            status: response.status,
+            ok: false,
+            latencyMs,
+            provider,
+            model: activeModel,
+            failoverTrace,
+            errorSummary: `Daily cap hit on ${activeModel}; failing over to sibling model (cycle ${cycle}/${maxCycles})`,
+          });
+          continue;
+        }
+
+        markGroqWindowSaturated(activeModel);
         pushTrace({
           id,
           timestamp: Date.now(),
@@ -174,27 +217,25 @@ export async function tracedFetch(
           ok: false,
           latencyMs,
           provider,
-          model,
+          model: activeModel,
           retryAfterSec: Math.ceil(parsedHintMs / 1000),
           rateLimitResetTokens: resetTokensRaw,
           failoverTrace,
-          errorSummary: `Auto-pacing across Groq cooldown (cycle ${cycle}/${maxCycles}): ${errorSummary || '429'}`,
+          errorSummary: `Auto-pacing across Groq minute cooldown (cycle ${cycle}/${maxCycles}): ${errorSummary || '429'}`,
         });
 
         await sleepWithDiagnosticsPacing(
           parsedHintMs,
           surface,
-          `Groq rate-limited across pool — Diagnostics waiting for reset & retrying automatically`,
+          `Groq RPM/TPM rate-limited — Diagnostics waiting for window reset & retrying automatically`,
           cycle,
           maxCycles
         );
 
-        // Clear tripped circuits after waiting out the cooldown so fresh models can run
         clearAllCircuits();
         continue;
       }
 
-      // Feed non-recovered upstream failures into circuit breaker
       if (failoverTrace && failoverTrace.length > 0) {
         ingestFailoverTrace(failoverTrace, retryAfterMs);
       } else if ((response.status === 429 || response.status >= 500) && model) {
