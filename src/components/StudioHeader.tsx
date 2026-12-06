@@ -1,6 +1,7 @@
+import { LearnerIdentityButton } from '@/components/LearnerIdentityModal';
 import { useEffect } from 'react';
 import {
-  Compass,
+  Compass, Trophy,
   KeyRound,
   LayoutGrid,
   Play,
@@ -21,6 +22,8 @@ interface StudioHeaderProps {
   onOpenByok: () => void;
   onReturnHome: () => void;
   onStartTour: () => void;
+  onOpenLeaderboard?: () => void;
+  onOpenIdentity?: () => void;
 }
 
 export default function StudioHeader({
@@ -30,6 +33,8 @@ export default function StudioHeader({
   onOpenByok,
   onReturnHome,
   onStartTour,
+  onOpenLeaderboard,
+  onOpenIdentity,
 }: StudioHeaderProps) {
   const {
     layoutPresetId,
@@ -128,6 +133,20 @@ export default function StudioHeader({
 
       {/* Right: Tour Trigger, Groq Cooldown, BYOK & Route Status */}
       <div className="flex items-center gap-1.5">
+        {onOpenLeaderboard && (
+          <button
+            type="button"
+            onClick={onOpenLeaderboard}
+            title="Open Nikash Tarka Pattern Leaderboard"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono border border-amber-500/35 bg-amber-500/10 text-[#F59E0B] hover:bg-amber-500/20 transition-colors"
+          >
+            <Trophy className="h-3 w-3" />
+            <span className="hidden sm:inline">Ranks</span>
+          </button>
+        )}
+
+        {onOpenIdentity && <LearnerIdentityButton onClick={onOpenIdentity} />}
+
         <button
           type="button"
           data-tour="studio-tour-btn"

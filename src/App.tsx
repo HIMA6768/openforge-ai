@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BookOpen, X } from 'lucide-react';
 import { AgenticNoticeModal, DiagnosticsPacingToast } from '@/components/AgenticNoticeModal';
+import AdminConsoleModal from '@/components/AdminConsoleModal';
 import ByokModal from '@/components/ByokModal';
+import ConsentRequestModal from '@/components/ConsentRequestModal';
+import LeaderboardModal from '@/components/LeaderboardModal';
+import LearnerIdentityModal from '@/components/LearnerIdentityModal';
+import { flushTelemetryQueue } from '@/telemetry/telemetryClient';
 import FirstVisitGuide, { FIRST_VISIT_GUIDE_KEY } from '@/components/FirstVisitGuide';
 import InteractiveTour, { STUDIO_TOUR_SEEN_KEY } from '@/components/InteractiveTour';
 import LandingPage from '@/components/LandingPage';
@@ -64,6 +69,9 @@ function StudioShell() {
   const [tourOpen, setTourOpen] = useState<boolean>(false);
   const [agenticNoticeOpen, setAgenticNoticeOpen] = useState<boolean>(false);
   const [agenticNoticeAck, setAgenticNoticeAck] = useState<boolean>(false);
+  const [leaderboardOpen, setLeaderboardOpen] = useState<boolean>(false);
+  const [adminConsoleOpen, setAdminConsoleOpen] = useState<boolean>(false);
+  const [identityModalOpen, setIdentityModalOpen] = useState<boolean>(false);
 
   // Handle OpenRouter 1-click OAuth callback OR restore saved local BYOK key
   useEffect(() => {
@@ -105,6 +113,35 @@ function StudioShell() {
       active = false;
     };
   }, [setByok, pushToast]);
+
+  // Open Admin Console via ?admin=1 URL param or Ctrl+Shift+A (nikash-admin-shortcut-wired)
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('admin') === '1') {
+        setShowLanding(false);
+        setAdminConsoleOpen(true);
+      }
+    } catch {
+      // Ignore URL parsing errors
+    }
+
+    const onAdminHotkey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'a') {
+        event.preventDefault();
+        setShowLanding(false);
+        setAdminConsoleOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onAdminHotkey);
+    return () => window.removeEventListener('keydown', onAdminHotkey);
+  }, []);
+
+  // Initial telemetry heartbeat sync on Studio entry (registers pseudonymous ID & checks pending consent)
+  useEffect(() => {
+    if (showLanding) return;
+    void flushTelemetryQueue();
+  }, [showLanding]);
 
   // First-visit guide on landing page
   useEffect(() => {
@@ -181,7 +218,7 @@ function StudioShell() {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
-      if (byokModalOpen || guideOpen || tourOpen) return;
+      if (byokModalOpen || guideOpen || tourOpen || leaderboardOpen || adminConsoleOpen || identityModalOpen) return;
 
       const target = event.target;
       const isRegularTextarea =
@@ -197,7 +234,7 @@ function StudioShell() {
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [showLanding, byokModalOpen, guideOpen, tourOpen, isRunningCode, runTests]);
+  }, [showLanding, byokModalOpen, guideOpen, tourOpen, leaderboardOpen, adminConsoleOpen, identityModalOpen, isRunningCode, runTests]);
 
   const handleLaunchStudio = (targetMode?: ArenaMode) => {
     if (targetMode) {
@@ -231,6 +268,8 @@ function StudioShell() {
             onOpenByok={() => setByokModalOpen(true)}
             onReturnHome={handleReturnHome}
             onStartTour={() => setTourOpen(true)}
+            onOpenLeaderboard={() => setLeaderboardOpen(true)}
+            onOpenIdentity={() => setIdentityModalOpen(true)}
           />
 
           <main
@@ -254,6 +293,14 @@ function StudioShell() {
           <AgenticNoticeModal open={agenticNoticeOpen} onClose={() => { setAgenticNoticeOpen(false); setAgenticNoticeAck(true); }} />
 
           <DiagnosticsPacingToast />
+
+          <LeaderboardModal open={leaderboardOpen} onClose={() => setLeaderboardOpen(false)} />
+
+          <AdminConsoleModal open={adminConsoleOpen} onClose={() => setAdminConsoleOpen(false)} />
+
+          <LearnerIdentityModal open={identityModalOpen} onClose={() => setIdentityModalOpen(false)} />
+
+          <ConsentRequestModal />
 
           <button
             type="button"

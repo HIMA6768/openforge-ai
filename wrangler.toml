@@ -1,0 +1,8 @@
+name = "openforge-ai"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "nikash-tarka-telemetry"
+database_id = "c9e8f683-fd6c-4d60-9bfc-c9426f4f3414"
