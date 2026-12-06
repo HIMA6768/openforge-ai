@@ -219,7 +219,7 @@ export function enqueueTelemetryEvent(
   queue.push({ ...event, sessionId: SESSION_ID });
   writeQueue(queue);
 
-  if (event.eventType === 'challenge_completed' || queue.length >= 5) {
+  if (event.eventType === 'challenge_completed' || event.eventType === 'challenge_attempt' || event.eventType === 'guardrail_check' || queue.length >= 5) {
     if (flushTimer !== null) {
       window.clearTimeout(flushTimer);
       flushTimer = null;

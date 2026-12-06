@@ -128,37 +128,91 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     await env.DB.batch(stmts);
   }
 
-  // 4. Recompute anti-gaming pattern score & update leaderboard
+    // 4. Recompute anti-gaming pattern score & update leaderboard
   const rows = await env.DB.prepare(
-    `SELECT arena, event_type, difficulty, passed, mistake_tags_json
+    `SELECT id, arena, event_type, difficulty, passed, mistake_tags_json, payload_json
      FROM telemetry_events
      WHERE subject_id = ?`
   )
     .bind(subjectId)
     .all<{
+      id: number;
       arena: string;
       event_type: string;
       difficulty: string;
       passed: number;
       mistake_tags_json: string;
+      payload_json: string;
     }>();
 
-  let arena1Solved = 0, arena2Solved = 0, arena3Solved = 0;
-  let a1Pts = 0, a2Pts = 0, a3Pts = 0;
   let totalRuns = 0, passedRuns = 0, totalMistakes = 0;
   const uniqueTags = new Set<string>();
+  const bestByChallenge = new Map<
+    string,
+    { arena: string; points: number; completed: boolean }
+  >();
 
   for (const r of rows.results || []) {
-    if (r.event_type === 'test_run' || r.event_type === 'challenge_completed') {
+    if (
+      r.event_type === 'test_run' ||
+      r.event_type === 'challenge_completed' ||
+      r.event_type === 'challenge_attempt' ||
+      r.event_type === 'guardrail_check'
+    ) {
       totalRuns += 1;
       if (r.passed === 1) passedRuns += 1;
     }
-    if (r.event_type === 'challenge_completed' && r.passed === 1) {
-      const w = difficultyWeight(r.difficulty);
-      if (r.arena.includes('arena_3')) { arena3Solved += 1; a3Pts += w; }
-      else if (r.arena.includes('arena_2')) { arena2Solved += 1; a2Pts += w; }
-      else { arena1Solved += 1; a1Pts += w; }
+
+    const isSubmission =
+      r.event_type === 'challenge_completed' ||
+      r.event_type === 'challenge_attempt' ||
+      r.event_type === 'guardrail_check';
+
+    if (isSubmission) {
+      let dedupeKey = `${r.arena}:row_${r.id}`;
+      let rawScore = r.passed === 1 ? 100 : 0;
+
+      try {
+        const payload = JSON.parse(r.payload_json || '{}') as {
+          challengeKey?: string;
+          title?: string;
+          totalScore?: number;
+        };
+        if (payload.challengeKey || payload.title) {
+          dedupeKey = `${r.arena}:${String(payload.challengeKey || payload.title).toLowerCase()}`;
+        }
+        if (typeof payload.totalScore === 'number' && Number.isFinite(payload.totalScore)) {
+          rawScore = Math.max(0, Math.min(100, payload.totalScore));
+        }
+      } catch { /* fallback to defaults */ }
+
+      const isCompleted = r.event_type === 'challenge_completed' && r.passed === 1;
+      // Zero score earns 0 points; partial attempts earn up to 75% proportional credit; full pass earns 100%
+      const creditFraction = isCompleted
+        ? 1.0
+        : rawScore > 0
+          ? (rawScore / 100) * 0.75
+          : 0;
+
+      if (creditFraction > 0) {
+        const pts = difficultyWeight(r.difficulty) * creditFraction;
+        const prev = bestByChallenge.get(dedupeKey);
+        if (!prev) {
+          bestByChallenge.set(dedupeKey, {
+            arena: r.arena,
+            points: pts,
+            completed: isCompleted,
+          });
+        } else {
+          bestByChallenge.set(dedupeKey, {
+            arena: r.arena,
+            points: Math.max(prev.points, pts),
+            completed: prev.completed || isCompleted,
+          });
+        }
+      }
     }
+
     try {
       const tags = JSON.parse(r.mistake_tags_json) as string[];
       if (Array.isArray(tags)) {
@@ -166,6 +220,21 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         tags.forEach((t) => uniqueTags.add(t));
       }
     } catch { /* ignore malformed tag JSON */ }
+  }
+
+  let arena1Solved = 0, arena2Solved = 0, arena3Solved = 0;
+  let a1Pts = 0, a2Pts = 0, a3Pts = 0;
+  for (const entry of bestByChallenge.values()) {
+    if (entry.arena.includes('arena_3')) {
+      a3Pts += entry.points;
+      if (entry.completed) arena3Solved += 1;
+    } else if (entry.arena.includes('arena_2')) {
+      a2Pts += entry.points;
+      if (entry.completed) arena2Solved += 1;
+    } else {
+      a1Pts += entry.points;
+      if (entry.completed) arena1Solved += 1;
+    }
   }
 
   const score = computePatternScore({

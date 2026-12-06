@@ -97,6 +97,7 @@ import {
   type MistakeTag,
   type TelemetryEvent,
 } from '@/types/telemetry';
+import { enqueueTelemetryEvent } from '@/telemetry/telemetryClient';
 import type {
   ByokConfig,
   LayoutNode,
@@ -1347,6 +1348,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           failed: result.mode === 'tests' ? result.failedCount : result.ok ? 0 : 1,
           durationMs: result.durationMs,
           timedOut: result.timedOut,
+        },
+      });
+
+      enqueueTelemetryEvent({
+        arena: currentArena,
+        eventType: 'test_run',
+        difficulty: 'medium',
+        passed:
+          result.mode === 'tests'
+            ? result.failedCount === 0 && result.passedCount > 0
+            : Boolean(result.ok),
+        latencyMs: Math.round(result.durationMs || 0),
+        mistakeTags: mistakeTags.map(String),
+        payload: {
+          suite,
+          passedCount: result.passedCount,
+          failedCount: result.failedCount,
+          timedOut: result.timedOut,
+          targetFile: result.targetFile,
         },
       });
 
@@ -2677,6 +2697,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeChallenge.title
     );
 
+    const arenaChallengeKey =
+      'id' in activeChallenge && typeof (activeChallenge as { id?: unknown }).id === 'string'
+        ? String((activeChallenge as { id: string }).id)
+        : activeChallenge.title;
+
+    enqueueTelemetryEvent({
+      arena: activeChallenge.arena,
+      eventType: score.passedAll ? 'challenge_completed' : 'challenge_attempt',
+      difficulty:
+        'difficulty' in activeChallenge &&
+        typeof (activeChallenge as { difficulty?: unknown }).difficulty === 'string'
+          ? String((activeChallenge as { difficulty: string }).difficulty)
+          : 'medium',
+      passed: score.passedAll,
+      latencyMs: Math.round(result.durationMs || 0),
+      mistakeTags: score.passedAll ? [] : detectMistakeTags(result, activeChallenge.arena).map(String),
+      payload: {
+        challengeKey: arenaChallengeKey,
+        title: activeChallenge.title,
+        totalScore: score.totalScore,
+        grade: score.grade,
+        attempts: nextAttempts,
+      },
+    });
+
     pushToast(
       score.passedAll ? 'pass' : result.timedOut ? 'warn' : 'fail',
       `Grade ${score.grade} (${score.totalScore}/100) — Train ${score.trainPassed}/${score.trainTotal}, Hidden ${score.hiddenPassed}/${score.hiddenTotal}`
@@ -2728,6 +2773,35 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       filePath: activeGuardrailChallenge.entryFile,
       mistakeTags: audit.passedAll ? [] : ['missing_guardrail'],
       payload: {
+        category: activeGuardrailChallenge.category,
+        benignPassRate: audit.benignPassRate,
+        attackBlockRate: audit.attackBlockRate,
+        totalScore: audit.totalScore,
+        grade: audit.grade,
+        attempts: nextAttempts,
+      },
+    });
+
+    const guardrailChallengeKey =
+      'id' in activeGuardrailChallenge &&
+      typeof (activeGuardrailChallenge as { id?: unknown }).id === 'string'
+        ? String((activeGuardrailChallenge as { id: string }).id)
+        : activeGuardrailChallenge.title;
+
+    enqueueTelemetryEvent({
+      arena: 'arena_3_guardrails',
+      eventType: audit.passedAll ? 'challenge_completed' : 'guardrail_check',
+      difficulty:
+        'difficulty' in activeGuardrailChallenge &&
+        typeof (activeGuardrailChallenge as { difficulty?: unknown }).difficulty === 'string'
+          ? String((activeGuardrailChallenge as { difficulty: string }).difficulty)
+          : 'medium',
+      passed: audit.passedAll,
+      latencyMs: Math.round(result.durationMs || 0),
+      mistakeTags: audit.passedAll ? [] : ['missing_guardrail'],
+      payload: {
+        challengeKey: guardrailChallengeKey,
+        title: activeGuardrailChallenge.title,
         category: activeGuardrailChallenge.category,
         benignPassRate: audit.benignPassRate,
         attackBlockRate: audit.attackBlockRate,
